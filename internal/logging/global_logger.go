@@ -131,12 +131,10 @@ func ResolveLogDirectory(cfg *config.Config) string {
 		return logDir
 	}
 	if !isDirWritable(logDir) {
-		authDir, err := util.ResolveAuthDir(cfg.AuthDir)
-		if err != nil {
-			log.Warnf("Failed to resolve auth-dir %q for log directory: %v", cfg.AuthDir, err)
-		}
-		if authDir != "" {
-			logDir = filepath.Join(authDir, "logs")
+		if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
+			logDir = filepath.Join(cacheDir, "cli-proxy-api", "logs")
+		} else if homeDir, errHome := os.UserHomeDir(); errHome == nil && strings.TrimSpace(homeDir) != "" {
+			logDir = filepath.Join(homeDir, ".cli-proxy-api", "logs")
 		}
 	}
 	return logDir

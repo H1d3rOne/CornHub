@@ -216,8 +216,9 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 	idGen := ctx.IDGenerator
 
 	out := make([]*coreauth.Auth, 0)
-	for i := range cfg.OpenAICompatibility {
-		compat := &cfg.OpenAICompatibility[i]
+	compatProviders := cfg.OpenAICompatibleProviders()
+	for i := range compatProviders {
+		compat := &compatProviders[i]
 		if compat.Disabled {
 			continue
 		}

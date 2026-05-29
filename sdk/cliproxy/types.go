@@ -11,29 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
 
-// TokenClientProvider loads clients backed by stored authentication tokens.
-// It provides an interface for loading authentication tokens from various sources
-// and creating clients for AI service providers.
-type TokenClientProvider interface {
-	// Load loads token-based clients from the configured source.
-	//
-	// Parameters:
-	//   - ctx: The context for the loading operation
-	//   - cfg: The application configuration
-	//
-	// Returns:
-	//   - *TokenClientResult: The result containing loaded clients
-	//   - error: An error if loading fails
-	Load(ctx context.Context, cfg *config.Config) (*TokenClientResult, error)
-}
-
-// TokenClientResult represents clients generated from persisted tokens.
-// It contains metadata about the loading operation and the number of successful authentications.
-type TokenClientResult struct {
-	// SuccessfulAuthed is the number of successfully authenticated clients.
-	SuccessfulAuthed int
-}
-
 // APIKeyClientProvider loads clients backed directly by configured API keys.
 // It provides an interface for loading API key-based clients for various AI service providers.
 type APIKeyClientProvider interface {
@@ -67,18 +44,9 @@ type APIKeyClientResult struct {
 	OpenAICompatCount int
 }
 
-// WatcherFactory creates a watcher for configuration and token changes.
+// WatcherFactory creates a watcher for configuration changes.
 // The reload callback receives the updated configuration when changes are detected.
-//
-// Parameters:
-//   - configPath: The path to the configuration file to watch
-//   - authDir: The directory containing authentication tokens to watch
-//   - reload: The callback function to call when changes are detected
-//
-// Returns:
-//   - *WatcherWrapper: A watcher wrapper instance
-//   - error: An error if watcher creation fails
-type WatcherFactory func(configPath, authDir string, reload func(*config.Config)) (*WatcherWrapper, error)
+type WatcherFactory func(configPath string, reload func(*config.Config)) (*WatcherWrapper, error)
 
 // WatcherWrapper exposes the subset of watcher methods required by the SDK.
 type WatcherWrapper struct {

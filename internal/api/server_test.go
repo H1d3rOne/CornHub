@@ -26,17 +26,12 @@ func newTestServer(t *testing.T) *Server {
 	gin.SetMode(gin.TestMode)
 
 	tmpDir := t.TempDir()
-	authDir := filepath.Join(tmpDir, "auth")
-	if err := os.MkdirAll(authDir, 0o700); err != nil {
-		t.Fatalf("failed to create auth dir: %v", err)
-	}
 
 	cfg := &proxyconfig.Config{
 		SDKConfig: sdkconfig.SDKConfig{
 			APIKeys: []string{"test-key"},
 		},
 		Port:                   0,
-		AuthDir:                authDir,
 		Debug:                  true,
 		LoggingToFile:          false,
 		UsageStatisticsEnabled: false,
@@ -401,6 +396,9 @@ func assertCodexSupportedReasoningLevels(t *testing.T, model map[string]any, wan
 func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", "")
 	t.Setenv("writable_path", "")
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
 
 	originalWD, errGetwd := os.Getwd()
 	if errGetwd != nil {
@@ -417,7 +415,7 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 		}
 	}()
 
-	// Force ResolveLogDirectory to fallback to auth-dir/logs by making ./logs not a writable directory.
+	// Force ResolveLogDirectory to use the user cache fallback by making ./logs not a writable directory.
 	if errWriteFile := os.WriteFile(filepath.Join(tmpDir, "logs"), []byte("not-a-directory"), 0o644); errWriteFile != nil {
 		t.Fatalf("failed to create blocking logs file: %v", errWriteFile)
 	}
@@ -428,16 +426,10 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 	}
 	configPath := filepath.Join(configDir, "config.yaml")
 
-	authDir := filepath.Join(tmpDir, "auth")
-	if errMkdirAuth := os.MkdirAll(authDir, 0o700); errMkdirAuth != nil {
-		t.Fatalf("failed to create auth dir: %v", errMkdirAuth)
-	}
-
 	cfg := &proxyconfig.Config{
 		SDKConfig: proxyconfig.SDKConfig{
 			RequestLog: false,
 		},
-		AuthDir:           authDir,
 		ErrorLogsMaxFiles: 10,
 	}
 
@@ -469,20 +461,24 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 		t.Fatalf("failed to write forced error request log: %v", errLog)
 	}
 
-	authLogsDir := filepath.Join(authDir, "logs")
-	authEntries, errReadAuthDir := os.ReadDir(authLogsDir)
-	if errReadAuthDir != nil {
-		t.Fatalf("failed to read auth logs dir %s: %v", authLogsDir, errReadAuthDir)
+	cacheDir, errCache := os.UserCacheDir()
+	if errCache != nil {
+		t.Fatalf("failed to resolve user cache dir: %v", errCache)
 	}
-	foundErrorLogInAuthDir := false
-	for _, entry := range authEntries {
+	cacheLogsDir := filepath.Join(cacheDir, "cli-proxy-api", "logs")
+	cacheEntries, errReadCacheDir := os.ReadDir(cacheLogsDir)
+	if errReadCacheDir != nil {
+		t.Fatalf("failed to read cache logs dir %s: %v", cacheLogsDir, errReadCacheDir)
+	}
+	foundErrorLogInCacheDir := false
+	for _, entry := range cacheEntries {
 		if strings.HasPrefix(entry.Name(), "error-") && strings.HasSuffix(entry.Name(), ".log") {
-			foundErrorLogInAuthDir = true
+			foundErrorLogInCacheDir = true
 			break
 		}
 	}
-	if !foundErrorLogInAuthDir {
-		t.Fatalf("expected forced error log in auth fallback dir %s, got entries: %+v", authLogsDir, authEntries)
+	if !foundErrorLogInCacheDir {
+		t.Fatalf("expected forced error log in cache fallback dir %s, got entries: %+v", cacheLogsDir, cacheEntries)
 	}
 
 	configLogsDir := filepath.Join(configDir, "logs")

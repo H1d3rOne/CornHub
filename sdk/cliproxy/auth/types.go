@@ -1,13 +1,9 @@
 package auth
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"net/http"
-	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,33 +11,6 @@ import (
 
 	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 )
-
-// PostAuthHook defines a function that is called after an Auth record is created
-// but before it is persisted to storage. This allows for modification of the
-// Auth record (e.g., injecting metadata) based on external context.
-type PostAuthHook func(context.Context, *Auth) error
-
-// RequestInfo holds information extracted from the HTTP request.
-// It is injected into the context passed to PostAuthHook.
-type RequestInfo struct {
-	Query   url.Values
-	Headers http.Header
-}
-
-type requestInfoKey struct{}
-
-// WithRequestInfo returns a new context with the given RequestInfo attached.
-func WithRequestInfo(ctx context.Context, info *RequestInfo) context.Context {
-	return context.WithValue(ctx, requestInfoKey{}, info)
-}
-
-// GetRequestInfo retrieves the RequestInfo from the context, if present.
-func GetRequestInfo(ctx context.Context) *RequestInfo {
-	if val, ok := ctx.Value(requestInfoKey{}).(*RequestInfo); ok {
-		return val
-	}
-	return nil
-}
 
 // Auth encapsulates the runtime state and metadata associated with a single credential.
 type Auth struct {
@@ -53,9 +22,9 @@ type Auth struct {
 	Provider string `json:"provider"`
 	// Prefix optionally namespaces models for routing (e.g., "teamA/gemini-3-pro-preview").
 	Prefix string `json:"prefix,omitempty"`
-	// FileName stores the relative or absolute path of the backing auth file.
+	// FileName stores a legacy credential source name when supplied by runtime providers.
 	FileName string `json:"-"`
-	// Storage holds the token persistence implementation used during login flows.
+	// Storage holds optional provider runtime state for legacy integrations.
 	Storage baseauth.TokenStorage `json:"-"`
 	// Label is an optional human readable label for logging.
 	Label string `json:"label,omitempty"`
@@ -261,44 +230,10 @@ func (a *Auth) indexSeed() string {
 	compatName := ""
 	baseURL := ""
 	apiKey := ""
-	filePath := ""
 	if a.Attributes != nil {
 		compatName = strings.TrimSpace(a.Attributes["compat_name"])
 		baseURL = strings.TrimSpace(a.Attributes["base_url"])
 		apiKey = strings.TrimSpace(a.Attributes["api_key"])
-		filePath = strings.TrimSpace(a.Attributes["path"])
-		if filePath == "" {
-			filePath = strings.TrimSpace(a.Attributes["source"])
-		}
-	}
-
-	if filePath == "" {
-		filePath = strings.TrimSpace(a.FileName)
-	}
-	if filePath == "" {
-		filePath = strings.TrimSpace(a.ID)
-	}
-
-	if filePath != "" && strings.HasSuffix(strings.ToLower(filePath), ".json") {
-		abs, errAbs := filepath.Abs(filePath)
-		if errAbs == nil && strings.TrimSpace(abs) != "" {
-			filePath = abs
-		}
-		filePath = filepath.Clean(filePath)
-
-		authType := ""
-		if a.Metadata != nil {
-			if rawType, ok := a.Metadata["type"].(string); ok {
-				authType = strings.TrimSpace(rawType)
-			}
-		}
-		if authType == "" {
-			authType = strings.TrimSpace(provider)
-		}
-		authType = strings.ToLower(strings.TrimSpace(authType))
-		if authType != "" {
-			return authType + ":" + filePath
-		}
 	}
 
 	apiPrefix := ""
@@ -325,7 +260,7 @@ func (a *Auth) indexSeed() string {
 	return ""
 }
 
-// EnsureIndex returns a stable index derived from the auth file name or credential identity.
+// EnsureIndex returns a stable index derived from credential metadata.
 func (a *Auth) EnsureIndex() string {
 	if a == nil {
 		return ""
@@ -545,7 +480,7 @@ func (a *Auth) AccountInfo() (string, string) {
 
 // ExpirationTime attempts to extract the credential expiration timestamp from metadata.
 // It inspects common keys such as "expired", "expire", "expires_at", and also
-// nested "token" objects to remain compatible with legacy auth file formats.
+// nested "token" objects to remain compatible with legacy credential metadata.
 func (a *Auth) ExpirationTime() (time.Time, bool) {
 	if a == nil {
 		return time.Time{}, false

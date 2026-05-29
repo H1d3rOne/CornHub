@@ -747,8 +747,9 @@ func (e *OpenAICompatExecutor) resolveCompatConfig(auth *cliproxyauth.Auth) *con
 	if v := strings.TrimSpace(auth.Provider); v != "" {
 		candidates = append(candidates, v)
 	}
-	for i := range e.cfg.OpenAICompatibility {
-		compat := &e.cfg.OpenAICompatibility[i]
+	compatProviders := e.cfg.OpenAICompatibleProviders()
+	for i := range compatProviders {
+		compat := &compatProviders[i]
 		if compat.Disabled {
 			continue
 		}

@@ -1007,7 +1007,7 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 
 	// Clarify the most common alias confusion between Anthropic route names and internal provider keys.
 	if strings.Contains(","+providerText+",", ",claude,") {
-		detail += "; check Claude auth/key session and cooldown state via /v0/management/auth-files"
+		detail += "; check claude-api-key or providers entries via /v0/management/claude-api-key and /v0/management/providers"
 	}
 
 	status := authErr.HTTPStatus

@@ -32,12 +32,12 @@ type TokenStorage struct {
 	Metadata map[string]any `json:"-"`
 }
 
-// SetMetadata allows the token store to merge status fields before saving.
+// SetMetadata allows runtime credential metadata to merge status fields before saving.
 func (ts *TokenStorage) SetMetadata(meta map[string]any) {
 	ts.Metadata = meta
 }
 
-// SaveTokenToFile writes xAI credentials to a JSON auth file.
+// SaveTokenToFile writes xAI credentials to a JSON credential file for legacy integrations.
 func (ts *TokenStorage) SaveTokenToFile(authFilePath string) error {
 	misc.LogSavingCredentials(authFilePath)
 	ts.Type = "xai"

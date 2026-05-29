@@ -12,8 +12,8 @@ type ModelRegistryHook = registry.ModelRegistryHook
 type ModelRegistry interface {
 	RegisterClient(clientID, clientProvider string, models []*ModelInfo)
 	UnregisterClient(clientID string)
-	SetModelQuotaExceeded(clientID, modelID string)
-	ClearModelQuotaExceeded(clientID, modelID string)
+	SetModelUnavailable(clientID, modelID string)
+	ClearModelUnavailable(clientID, modelID string)
 	ClientSupportsModel(clientID, modelID string) bool
 	GetAvailableModels(handlerType string) []map[string]any
 	GetAvailableModelsByProvider(provider string) []*ModelInfo

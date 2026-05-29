@@ -45,6 +45,27 @@ type openAICompatibilityWithAuthIndex struct {
 	AuthIndex     string                                   `json:"auth-index,omitempty"`
 }
 
+type providerAPIKeyWithAuthIndex struct {
+	config.ProviderAPIKey
+	AuthIndex string `json:"auth-index,omitempty"`
+}
+
+type providerWithAuthIndex struct {
+	Name           string                        `json:"name"`
+	Type           string                        `json:"type,omitempty"`
+	BaseURL        string                        `json:"base-url"`
+	APIKey         string                        `json:"api-key,omitempty"`
+	APIKeyEntries  []providerAPIKeyWithAuthIndex `json:"api-key-entries,omitempty"`
+	Priority       int                           `json:"priority,omitempty"`
+	Disabled       bool                          `json:"disabled,omitempty"`
+	Prefix         string                        `json:"prefix,omitempty"`
+	ProxyURL       string                        `json:"proxy-url,omitempty"`
+	Headers        map[string]string             `json:"headers,omitempty"`
+	DisableCooling bool                          `json:"disable-cooling,omitempty"`
+	Models         []config.ProviderModel        `json:"models,omitempty"`
+	AuthIndex      string                        `json:"auth-index,omitempty"`
+}
+
 func (h *Handler) liveAuthIndexByID() map[string]string {
 	out := map[string]string{}
 	if h == nil {
@@ -234,6 +255,62 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 				response.APIKeyEntries[j] = openAICompatibilityAPIKeyWithAuthIndex{
 					OpenAICompatibilityAPIKey: apiKeyEntry,
 					AuthIndex:                 liveIndexByID[id],
+				}
+			}
+		}
+		out[i] = response
+	}
+	return out
+}
+
+func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
+	if h == nil {
+		return nil
+	}
+	liveIndexByID := h.liveAuthIndexByID()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cfg == nil {
+		return nil
+	}
+
+	normalized := normalizedProviderEntries(h.cfg.Providers)
+	out := make([]providerWithAuthIndex, len(normalized))
+	idGen := synthesizer.NewStableIDGenerator()
+	for i := range normalized {
+		entry := normalized[i]
+		providerName := strings.ToLower(strings.TrimSpace(entry.Name))
+		if providerName == "" {
+			providerName = "openai-compatibility"
+		}
+		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
+
+		response := providerWithAuthIndex{
+			Name:           entry.Name,
+			Type:           entry.Type,
+			BaseURL:        entry.BaseURL,
+			APIKey:         entry.APIKey,
+			Priority:       entry.Priority,
+			Disabled:       entry.Disabled,
+			Prefix:         entry.Prefix,
+			ProxyURL:       entry.ProxyURL,
+			Headers:        entry.Headers,
+			DisableCooling: entry.DisableCooling,
+			Models:         entry.Models,
+			AuthIndex:      "",
+		}
+		if len(entry.APIKeyEntries) == 0 {
+			id, _ := idGen.Next(idKind, entry.BaseURL)
+			response.AuthIndex = liveIndexByID[id]
+		} else {
+			response.APIKeyEntries = make([]providerAPIKeyWithAuthIndex, len(entry.APIKeyEntries))
+			for j := range entry.APIKeyEntries {
+				apiKeyEntry := entry.APIKeyEntries[j]
+				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
+				response.APIKeyEntries[j] = providerAPIKeyWithAuthIndex{
+					ProviderAPIKey: apiKeyEntry,
+					AuthIndex:      liveIndexByID[id],
 				}
 			}
 		}

@@ -81,7 +81,7 @@ These options mirror the internals used by the CLI server.
 The service uses a core `auth.Manager` for selection, execution, and auto‑refresh. When embedding, you can provide your own manager to customize transports or hooks:
 
 ```go
-core := coreauth.NewManager(coreauth.NewFileStore(cfg.AuthDir), nil, nil)
+core := coreauth.NewManager(nil, nil, nil)
 core.SetRoundTripperProvider(myRTProvider) // per‑auth *http.Transport
 
 svc, _ := cliproxy.NewBuilder().
@@ -158,6 +158,6 @@ _ = svc.Shutdown(ctx)
 
 ## Notes
 
-- Hot reload: changes to `config.yaml` and `auths/` are picked up automatically.
+- Hot reload: changes to `config.yaml` are picked up automatically.
 - Request logging can be toggled at runtime via the Management API.
 - Gemini Web features (`gemini-web.*`) are honored in the embedded server.

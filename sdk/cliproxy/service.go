@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +21,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/diff"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/wsrelay"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
@@ -44,9 +42,6 @@ type Service struct {
 
 	// configPath is the path to the configuration file.
 	configPath string
-
-	// tokenProvider handles loading token-based clients.
-	tokenProvider TokenClientProvider
 
 	// apiKeyProvider handles loading API key-based clients.
 	apiKeyProvider APIKeyClientProvider
@@ -81,9 +76,6 @@ type Service struct {
 	// authQueueStop cancels the auth update queue processing.
 	authQueueStop context.CancelFunc
 
-	// authManager handles legacy authentication operations.
-	authManager *sdkAuth.Manager
-
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
 
@@ -107,17 +99,6 @@ type Service struct {
 //   - plugin: The usage plugin to register
 func (s *Service) RegisterUsagePlugin(plugin usage.Plugin) {
 	usage.RegisterPlugin(plugin)
-}
-
-// newDefaultAuthManager creates a default authentication manager with all supported providers.
-func newDefaultAuthManager() *sdkAuth.Manager {
-	return sdkAuth.NewManager(
-		sdkAuth.GetTokenStore(),
-		sdkAuth.NewGeminiAuthenticator(),
-		sdkAuth.NewCodexAuthenticator(),
-		sdkAuth.NewClaudeAuthenticator(),
-		sdkAuth.NewXAIAuthenticator(),
-	)
 }
 
 func (s *Service) ensureAuthUpdateQueue(ctx context.Context) {
@@ -582,8 +563,8 @@ func (s *Service) registerHomeExecutors() {
 		return
 	}
 
-	// Register baseline executors so home-dispatched auth entries can execute without
-	// requiring any local auth-dir credentials.
+	// Register baseline executors so home-dispatched auth entries can execute
+	// without requiring local credential files.
 	s.coreManager.RegisterExecutor(executor.NewCodexAutoExecutor(s.cfg))
 	s.coreManager.RegisterExecutor(executor.NewClaudeExecutor(s.cfg))
 	s.coreManager.RegisterExecutor(executor.NewGeminiExecutor(s.cfg))
@@ -773,29 +754,9 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}()
 
-	if !homeEnabled {
-		if errEnsureAuthDir := s.ensureAuthDir(); errEnsureAuthDir != nil {
-			return errEnsureAuthDir
-		}
-	}
-
 	s.applyRetryConfig(s.cfg)
 
-	if s.coreManager != nil && !homeEnabled {
-		if errLoad := s.coreManager.Load(ctx); errLoad != nil {
-			log.Warnf("failed to load auth store: %v", errLoad)
-		}
-	}
-
 	if !homeEnabled {
-		tokenResult, err := s.tokenProvider.Load(ctx, s.cfg)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return err
-		}
-		if tokenResult == nil {
-			tokenResult = &TokenClientResult{}
-		}
-
 		apiKeyResult, err := s.apiKeyProvider.Load(ctx, s.cfg)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			return err
@@ -809,10 +770,6 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// handlers no longer depend on legacy clients; pass nil slice initially
 	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
-
-	if s.authManager == nil {
-		s.authManager = newDefaultAuthManager()
-	}
 
 	if homeEnabled {
 		s.startHomeSubscriber(ctx)
@@ -909,7 +866,7 @@ func (s *Service) Run(ctx context.Context) error {
 		var watcherWrapper *WatcherWrapper
 		reloadCallback := func(newCfg *config.Config) { s.applyConfigUpdate(newCfg) }
 
-		watcherWrapper, errCreate := s.watcherFactory(s.configPath, s.cfg.AuthDir, reloadCallback)
+		watcherWrapper, errCreate := s.watcherFactory(s.configPath, reloadCallback)
 		if errCreate != nil {
 			return fmt.Errorf("cliproxy: failed to create watcher: %w", errCreate)
 		}
@@ -925,14 +882,7 @@ func (s *Service) Run(ctx context.Context) error {
 		if errStart := watcherWrapper.Start(watcherCtx); errStart != nil {
 			return fmt.Errorf("cliproxy: failed to start watcher: %w", errStart)
 		}
-		log.Info("file watcher started for config and auth directory changes")
-	}
-
-	// Prefer core auth manager auto refresh if available.
-	if s.coreManager != nil && !homeEnabled {
-		interval := 15 * time.Minute
-		s.coreManager.StartAutoRefresh(context.Background(), interval)
-		log.Infof("core auth auto-refresh started (interval=%s)", interval)
+		log.Info("file watcher started for config changes")
 	}
 
 	select {
@@ -1023,24 +973,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		usage.StopDefault()
 	})
 	return shutdownErr
-}
-
-func (s *Service) ensureAuthDir() error {
-	info, err := os.Stat(s.cfg.AuthDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if mkErr := os.MkdirAll(s.cfg.AuthDir, 0o755); mkErr != nil {
-				return fmt.Errorf("cliproxy: failed to create auth directory %s: %w", s.cfg.AuthDir, mkErr)
-			}
-			log.Infof("created missing auth directory: %s", s.cfg.AuthDir)
-			return nil
-		}
-		return fmt.Errorf("cliproxy: error checking auth directory %s: %w", s.cfg.AuthDir, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("cliproxy: auth path exists but is not a directory: %s", s.cfg.AuthDir)
-	}
-	return nil
 }
 
 // registerModelsForAuth (re)binds provider models in the global registry using the core auth ID as client identifier.
@@ -1201,8 +1133,9 @@ func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 					isCompatAuth = true
 				}
 			}
-			for i := range s.cfg.OpenAICompatibility {
-				compat := &s.cfg.OpenAICompatibility[i]
+			compatProviders := s.cfg.OpenAICompatibleProviders()
+			for i := range compatProviders {
+				compat := &compatProviders[i]
 				if compat.Disabled {
 					continue
 				}

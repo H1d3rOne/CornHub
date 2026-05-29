@@ -26,7 +26,7 @@ func TestEnsureRepositoryUsesRemoteDefaultBranchWhenBranchNotConfigured(t *testi
 		testBranchSpec{name: "release/2026", contents: "release branch\n"},
 	)
 
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(filepath.Join(root, "workspace", "auths"))
 
 	if err := store.EnsureRepository(); err != nil {
@@ -52,7 +52,7 @@ func TestEnsureRepositoryUsesConfiguredBranchWhenExplicitlySet(t *testing.T) {
 		testBranchSpec{name: "release/2026", contents: "release branch\n"},
 	)
 
-	store := NewGitTokenStore(remoteDir, "", "", "release/2026")
+	store := NewGitConfigStore(remoteDir, "", "", "release/2026")
 	store.SetBaseDir(filepath.Join(root, "workspace", "auths"))
 
 	if err := store.EnsureRepository(); err != nil {
@@ -77,7 +77,7 @@ func TestEnsureRepositoryReturnsErrorForMissingConfiguredBranch(t *testing.T) {
 		testBranchSpec{name: "trunk", contents: "remote default branch\n"},
 	)
 
-	store := NewGitTokenStore(remoteDir, "", "", "missing-branch")
+	store := NewGitConfigStore(remoteDir, "", "", "missing-branch")
 	store.SetBaseDir(filepath.Join(root, "workspace", "auths"))
 
 	err := store.EnsureRepository()
@@ -94,14 +94,14 @@ func TestEnsureRepositoryReturnsErrorForMissingConfiguredBranchOnExistingReposit
 	)
 
 	baseDir := filepath.Join(root, "workspace", "auths")
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(baseDir)
 
 	if err := store.EnsureRepository(); err != nil {
 		t.Fatalf("EnsureRepository initial clone: %v", err)
 	}
 
-	reopened := NewGitTokenStore(remoteDir, "", "", "missing-branch")
+	reopened := NewGitConfigStore(remoteDir, "", "", "missing-branch")
 	reopened.SetBaseDir(baseDir)
 
 	err := reopened.EnsureRepository()
@@ -120,7 +120,7 @@ func TestEnsureRepositoryInitializesEmptyRemoteUsingConfiguredBranch(t *testing.
 	}
 
 	branch := "feature/gemini-fix"
-	store := NewGitTokenStore(remoteDir, "", "", branch)
+	store := NewGitConfigStore(remoteDir, "", "", branch)
 	store.SetBaseDir(filepath.Join(root, "workspace", "auths"))
 
 	if err := store.EnsureRepository(); err != nil {
@@ -140,7 +140,7 @@ func TestEnsureRepositoryExistingRepoSwitchesToConfiguredBranch(t *testing.T) {
 	)
 
 	baseDir := filepath.Join(root, "workspace", "auths")
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(baseDir)
 
 	if err := store.EnsureRepository(); err != nil {
@@ -148,7 +148,7 @@ func TestEnsureRepositoryExistingRepoSwitchesToConfiguredBranch(t *testing.T) {
 	}
 	assertRepositoryBranchAndContents(t, filepath.Join(root, "workspace"), "master", "remote master branch\n")
 
-	reopened := NewGitTokenStore(remoteDir, "", "", "develop")
+	reopened := NewGitConfigStore(remoteDir, "", "", "develop")
 	reopened.SetBaseDir(baseDir)
 
 	if err := reopened.EnsureRepository(); err != nil {
@@ -180,7 +180,7 @@ func TestEnsureRepositoryExistingRepoSwitchesToConfiguredBranchCreatedAfterClone
 	)
 
 	baseDir := filepath.Join(root, "workspace", "auths")
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(baseDir)
 
 	if err := store.EnsureRepository(); err != nil {
@@ -190,7 +190,7 @@ func TestEnsureRepositoryExistingRepoSwitchesToConfiguredBranchCreatedAfterClone
 
 	advanceRemoteBranchFromNewBranch(t, filepath.Join(root, "seed"), remoteDir, "release/2026", "release branch\n", "create release")
 
-	reopened := NewGitTokenStore(remoteDir, "", "", "release/2026")
+	reopened := NewGitConfigStore(remoteDir, "", "", "release/2026")
 	reopened.SetBaseDir(baseDir)
 
 	if err := reopened.EnsureRepository(); err != nil {
@@ -208,7 +208,7 @@ func TestEnsureRepositoryResetsToRemoteDefaultWhenBranchUnset(t *testing.T) {
 
 	baseDir := filepath.Join(root, "workspace", "auths")
 	// First store pins to develop and prepares local workspace
-	storePinned := NewGitTokenStore(remoteDir, "", "", "develop")
+	storePinned := NewGitConfigStore(remoteDir, "", "", "develop")
 	storePinned.SetBaseDir(baseDir)
 	if err := storePinned.EnsureRepository(); err != nil {
 		t.Fatalf("EnsureRepository pinned: %v", err)
@@ -216,7 +216,7 @@ func TestEnsureRepositoryResetsToRemoteDefaultWhenBranchUnset(t *testing.T) {
 	assertRepositoryBranchAndContents(t, filepath.Join(root, "workspace"), "develop", "remote develop branch\n")
 
 	// Second store has branch unset and should reset local workspace to remote default (master)
-	storeDefault := NewGitTokenStore(remoteDir, "", "", "")
+	storeDefault := NewGitConfigStore(remoteDir, "", "", "")
 	storeDefault.SetBaseDir(baseDir)
 	if err := storeDefault.EnsureRepository(); err != nil {
 		t.Fatalf("EnsureRepository default: %v", err)
@@ -245,7 +245,7 @@ func TestCommitAndPushLockedPushesBeforeRunningGC(t *testing.T) {
 		testBranchSpec{name: "master", contents: "remote master branch\n"},
 	)
 
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(filepath.Join(root, "workspace", "auths"))
 	if err := store.EnsureRepository(); err != nil {
 		t.Fatalf("EnsureRepository: %v", err)
@@ -281,7 +281,7 @@ func TestEnsureRepositoryFollowsRenamedRemoteDefaultBranchWhenAvailable(t *testi
 	)
 
 	baseDir := filepath.Join(root, "workspace", "auths")
-	store := NewGitTokenStore(remoteDir, "", "", "")
+	store := NewGitConfigStore(remoteDir, "", "", "")
 	store.SetBaseDir(baseDir)
 
 	if err := store.EnsureRepository(); err != nil {
@@ -292,7 +292,7 @@ func TestEnsureRepositoryFollowsRenamedRemoteDefaultBranchWhenAvailable(t *testi
 	setRemoteHeadBranch(t, remoteDir, "main")
 	advanceRemoteBranch(t, filepath.Join(root, "seed"), remoteDir, "main", "remote main branch updated\n", "advance main")
 
-	reopened := NewGitTokenStore(remoteDir, "", "", "")
+	reopened := NewGitConfigStore(remoteDir, "", "", "")
 	reopened.SetBaseDir(baseDir)
 
 	if err := reopened.EnsureRepository(); err != nil {
@@ -310,7 +310,7 @@ func TestEnsureRepositoryKeepsCurrentBranchWhenRemoteDefaultCannotBeResolved(t *
 	)
 
 	baseDir := filepath.Join(root, "workspace", "auths")
-	pinned := NewGitTokenStore(remoteDir, "", "", "develop")
+	pinned := NewGitConfigStore(remoteDir, "", "", "develop")
 	pinned.SetBaseDir(baseDir)
 	if err := pinned.EnsureRepository(); err != nil {
 		t.Fatalf("EnsureRepository pinned: %v", err)
@@ -336,7 +336,7 @@ func TestEnsureRepositoryKeepsCurrentBranchWhenRemoteDefaultCannotBeResolved(t *
 		t.Fatalf("set repo config: %v", err)
 	}
 
-	reopened := NewGitTokenStore(remoteDir, "", "", "")
+	reopened := NewGitConfigStore(remoteDir, "", "", "")
 	reopened.SetBaseDir(baseDir)
 
 	if err := reopened.EnsureRepository(); err != nil {

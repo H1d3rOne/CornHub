@@ -2046,8 +2046,9 @@ func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatNa
 	if v := strings.TrimSpace(authProvider); v != "" {
 		candidates = append(candidates, v)
 	}
-	for i := range cfg.OpenAICompatibility {
-		compat := &cfg.OpenAICompatibility[i]
+	compatProviders := cfg.OpenAICompatibleProviders()
+	for i := range compatProviders {
+		compat := &compatProviders[i]
 		if compat.Disabled {
 			continue
 		}
@@ -2399,10 +2400,10 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	}
 
 	if clearModelQuota && result.Model != "" {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(result.AuthID, result.Model)
+		registry.GetGlobalRegistry().ClearModelUnavailable(result.AuthID, result.Model)
 	}
 	if setModelQuota && result.Model != "" {
-		registry.GetGlobalRegistry().SetModelQuotaExceeded(result.AuthID, result.Model)
+		registry.GetGlobalRegistry().SetModelUnavailable(result.AuthID, result.Model)
 	}
 	if shouldResumeModel {
 		registry.GetGlobalRegistry().ResumeClientModel(result.AuthID, result.Model)
@@ -3717,35 +3718,13 @@ func hasAntigravityProvider(providers []string) bool {
 }
 
 func shouldAttemptAntigravityCreditsFallback(m *Manager, lastErr error, providers []string) bool {
-	status := statusCodeFromError(lastErr)
 	log.WithFields(log.Fields{
 		"lastErr":   errorString(lastErr),
-		"status":    status,
+		"status":    statusCodeFromError(lastErr),
 		"providers": providers,
 	}).Debug("shouldAttemptAntigravityCreditsFallback")
-	if m == nil || lastErr == nil {
-		return false
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil || !cfg.QuotaExceeded.AntigravityCredits {
-		return false
-	}
-	switch status {
-	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		return true
-	case 0:
-		var authErr *Error
-		if errors.As(lastErr, &authErr) && authErr != nil {
-			return authErr.Code == "auth_not_found" || authErr.Code == "auth_unavailable" || authErr.Code == "model_cooldown"
-		}
-		var cooldownErr *modelCooldownError
-		if errors.As(lastErr, &cooldownErr) {
-			return true
-		}
-		return false
-	default:
-		return false
-	}
+	_ = m
+	return false
 }
 
 func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, bool) {
@@ -3867,9 +3846,6 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 
 	ctx, cancelCtx := context.WithCancel(parent)
 	workers := refreshMaxConcurrency
-	if cfg, ok := m.runtimeConfig.Load().(*internalconfig.Config); ok && cfg != nil && cfg.AuthAutoRefreshWorkers > 0 {
-		workers = cfg.AuthAutoRefreshWorkers
-	}
 	loop := newAuthAutoRefreshLoop(m, interval, workers)
 
 	m.mu.Lock()
@@ -4296,20 +4272,20 @@ func formatOauthIdentity(auth *Auth, provider string, accountInfo string) string
 		providerName = strings.TrimSpace(provider)
 	}
 	// Only log the basename to avoid leaking host paths.
-	// FileName may be unset for some auth backends; fall back to ID.
-	authFile := strings.TrimSpace(auth.FileName)
-	if authFile == "" {
-		authFile = strings.TrimSpace(auth.ID)
+	// FileName may be unset for some backends; fall back to ID.
+	authSource := strings.TrimSpace(auth.FileName)
+	if authSource == "" {
+		authSource = strings.TrimSpace(auth.ID)
 	}
-	if authFile != "" {
-		authFile = filepath.Base(authFile)
+	if authSource != "" {
+		authSource = filepath.Base(authSource)
 	}
 	parts := make([]string, 0, 3)
 	if providerName != "" {
 		parts = append(parts, "provider="+providerName)
 	}
-	if authFile != "" {
-		parts = append(parts, "auth_file="+authFile)
+	if authSource != "" {
+		parts = append(parts, "source="+authSource)
 	}
 	if len(parts) == 0 {
 		return accountInfo

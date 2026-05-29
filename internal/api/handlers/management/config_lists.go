@@ -563,6 +563,177 @@ func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
 	c.JSON(400, gin.H{"error": "missing name or index"})
 }
 
+// providers: []Provider
+func (h *Handler) GetProviders(c *gin.Context) {
+	c.JSON(200, gin.H{"providers": h.providersWithAuthIndex()})
+}
+
+func (h *Handler) PutProviders(c *gin.Context) {
+	data, err := c.GetRawData()
+	if err != nil {
+		c.JSON(400, gin.H{"error": "failed to read body"})
+		return
+	}
+	var arr []config.Provider
+	if err = json.Unmarshal(data, &arr); err != nil {
+		var obj struct {
+			Items []config.Provider `json:"items"`
+		}
+		if err2 := json.Unmarshal(data, &obj); err2 != nil || len(obj.Items) == 0 {
+			c.JSON(400, gin.H{"error": "invalid body"})
+			return
+		}
+		arr = obj.Items
+	}
+	normalized := normalizedProviderEntries(arr)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cfg.Providers = normalized
+	h.cfg.SanitizeProviders()
+	h.persistLocked(c)
+}
+
+func (h *Handler) PatchProviders(c *gin.Context) {
+	type providerPatch struct {
+		Name           *string                  `json:"name"`
+		Type           *string                  `json:"type"`
+		BaseURL        *string                  `json:"base-url"`
+		APIKey         *string                  `json:"api-key"`
+		APIKeyEntries  *[]config.ProviderAPIKey `json:"api-key-entries"`
+		Priority       *int                     `json:"priority"`
+		Disabled       *bool                    `json:"disabled"`
+		Prefix         *string                  `json:"prefix"`
+		ProxyURL       *string                  `json:"proxy-url"`
+		Headers        *map[string]string       `json:"headers"`
+		DisableCooling *bool                    `json:"disable-cooling"`
+		Models         *[]config.ProviderModel  `json:"models"`
+	}
+	var body struct {
+		Name  *string        `json:"name"`
+		Index *int           `json:"index"`
+		Value *providerPatch `json:"value"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
+		c.JSON(400, gin.H{"error": "invalid body"})
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	targetIndex := -1
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.Providers) {
+		targetIndex = *body.Index
+	}
+	if targetIndex == -1 && body.Name != nil {
+		match := strings.TrimSpace(*body.Name)
+		for i := range h.cfg.Providers {
+			if strings.EqualFold(strings.TrimSpace(h.cfg.Providers[i].Name), match) {
+				targetIndex = i
+				break
+			}
+		}
+	}
+	if targetIndex == -1 {
+		c.JSON(404, gin.H{"error": "item not found"})
+		return
+	}
+
+	entry := h.cfg.Providers[targetIndex]
+	if body.Value.Name != nil {
+		trimmed := strings.TrimSpace(*body.Value.Name)
+		if trimmed == "" {
+			h.cfg.Providers = append(h.cfg.Providers[:targetIndex], h.cfg.Providers[targetIndex+1:]...)
+			h.cfg.SanitizeProviders()
+			h.persistLocked(c)
+			return
+		}
+		entry.Name = trimmed
+	}
+	if body.Value.Type != nil {
+		entry.Type = strings.TrimSpace(*body.Value.Type)
+	}
+	if body.Value.BaseURL != nil {
+		trimmed := strings.TrimSpace(*body.Value.BaseURL)
+		if trimmed == "" {
+			h.cfg.Providers = append(h.cfg.Providers[:targetIndex], h.cfg.Providers[targetIndex+1:]...)
+			h.cfg.SanitizeProviders()
+			h.persistLocked(c)
+			return
+		}
+		entry.BaseURL = trimmed
+	}
+	if body.Value.APIKey != nil {
+		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
+	}
+	if body.Value.APIKeyEntries != nil {
+		entry.APIKeyEntries = append([]config.ProviderAPIKey(nil), (*body.Value.APIKeyEntries)...)
+	}
+	if body.Value.Priority != nil {
+		entry.Priority = *body.Value.Priority
+	}
+	if body.Value.Disabled != nil {
+		entry.Disabled = *body.Value.Disabled
+	}
+	if body.Value.Prefix != nil {
+		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
+	}
+	if body.Value.ProxyURL != nil {
+		entry.ProxyURL = strings.TrimSpace(*body.Value.ProxyURL)
+	}
+	if body.Value.Headers != nil {
+		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
+	}
+	if body.Value.DisableCooling != nil {
+		entry.DisableCooling = *body.Value.DisableCooling
+	}
+	if body.Value.Models != nil {
+		entry.Models = append([]config.ProviderModel(nil), (*body.Value.Models)...)
+	}
+	normalized := normalizedProviderEntries([]config.Provider{entry})
+	if len(normalized) == 0 {
+		h.cfg.Providers = append(h.cfg.Providers[:targetIndex], h.cfg.Providers[targetIndex+1:]...)
+	} else {
+		h.cfg.Providers[targetIndex] = normalized[0]
+	}
+	h.cfg.SanitizeProviders()
+	h.persistLocked(c)
+}
+
+func (h *Handler) DeleteProviders(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if name := strings.TrimSpace(c.Query("name")); name != "" {
+		out := make([]config.Provider, 0, len(h.cfg.Providers))
+		removed := false
+		for _, v := range h.cfg.Providers {
+			if strings.EqualFold(strings.TrimSpace(v.Name), name) {
+				removed = true
+				continue
+			}
+			out = append(out, v)
+		}
+		if !removed {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return
+		}
+		h.cfg.Providers = out
+		h.cfg.SanitizeProviders()
+		h.persistLocked(c)
+		return
+	}
+	if idxStr := c.Query("index"); idxStr != "" {
+		var idx int
+		_, err := fmt.Sscanf(idxStr, "%d", &idx)
+		if err == nil && idx >= 0 && idx < len(h.cfg.Providers) {
+			h.cfg.Providers = append(h.cfg.Providers[:idx], h.cfg.Providers[idx+1:]...)
+			h.cfg.SanitizeProviders()
+			h.persistLocked(c)
+			return
+		}
+	}
+	c.JSON(400, gin.H{"error": "missing name or index"})
+}
+
 // vertex-api-key: []VertexCompatKey
 func (h *Handler) GetVertexCompatKeys(c *gin.Context) {
 	c.JSON(200, gin.H{"vertex-api-key": h.vertexCompatKeysWithAuthIndex()})
@@ -732,188 +903,6 @@ func (h *Handler) DeleteVertexCompatKey(c *gin.Context) {
 		}
 	}
 	c.JSON(400, gin.H{"error": "missing api-key or index"})
-}
-
-// oauth-excluded-models: map[string][]string
-func (h *Handler) GetOAuthExcludedModels(c *gin.Context) {
-	c.JSON(200, gin.H{"oauth-excluded-models": config.NormalizeOAuthExcludedModels(h.cfg.OAuthExcludedModels)})
-}
-
-func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var entries map[string][]string
-	if err = json.Unmarshal(data, &entries); err != nil {
-		var wrapper struct {
-			Items map[string][]string `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		entries = wrapper.Items
-	}
-	h.cfg.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(entries)
-	h.persist(c)
-}
-
-func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
-	var body struct {
-		Provider *string  `json:"provider"`
-		Models   []string `json:"models"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Provider == nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-	provider := strings.ToLower(strings.TrimSpace(*body.Provider))
-	if provider == "" {
-		c.JSON(400, gin.H{"error": "invalid provider"})
-		return
-	}
-	normalized := config.NormalizeExcludedModels(body.Models)
-	if len(normalized) == 0 {
-		if h.cfg.OAuthExcludedModels == nil {
-			c.JSON(404, gin.H{"error": "provider not found"})
-			return
-		}
-		if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-			c.JSON(404, gin.H{"error": "provider not found"})
-			return
-		}
-		delete(h.cfg.OAuthExcludedModels, provider)
-		if len(h.cfg.OAuthExcludedModels) == 0 {
-			h.cfg.OAuthExcludedModels = nil
-		}
-		h.persist(c)
-		return
-	}
-	if h.cfg.OAuthExcludedModels == nil {
-		h.cfg.OAuthExcludedModels = make(map[string][]string)
-	}
-	h.cfg.OAuthExcludedModels[provider] = normalized
-	h.persist(c)
-}
-
-func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
-	provider := strings.ToLower(strings.TrimSpace(c.Query("provider")))
-	if provider == "" {
-		c.JSON(400, gin.H{"error": "missing provider"})
-		return
-	}
-	if h.cfg.OAuthExcludedModels == nil {
-		c.JSON(404, gin.H{"error": "provider not found"})
-		return
-	}
-	if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-		c.JSON(404, gin.H{"error": "provider not found"})
-		return
-	}
-	delete(h.cfg.OAuthExcludedModels, provider)
-	if len(h.cfg.OAuthExcludedModels) == 0 {
-		h.cfg.OAuthExcludedModels = nil
-	}
-	h.persist(c)
-}
-
-// oauth-model-alias: map[string][]OAuthModelAlias
-func (h *Handler) GetOAuthModelAlias(c *gin.Context) {
-	c.JSON(200, gin.H{"oauth-model-alias": sanitizedOAuthModelAlias(h.cfg.OAuthModelAlias)})
-}
-
-func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
-	data, err := c.GetRawData()
-	if err != nil {
-		c.JSON(400, gin.H{"error": "failed to read body"})
-		return
-	}
-	var entries map[string][]config.OAuthModelAlias
-	if err = json.Unmarshal(data, &entries); err != nil {
-		var wrapper struct {
-			Items map[string][]config.OAuthModelAlias `json:"items"`
-		}
-		if err2 := json.Unmarshal(data, &wrapper); err2 != nil {
-			c.JSON(400, gin.H{"error": "invalid body"})
-			return
-		}
-		entries = wrapper.Items
-	}
-	h.cfg.OAuthModelAlias = sanitizedOAuthModelAlias(entries)
-	h.persist(c)
-}
-
-func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
-	var body struct {
-		Provider *string                  `json:"provider"`
-		Channel  *string                  `json:"channel"`
-		Aliases  []config.OAuthModelAlias `json:"aliases"`
-	}
-	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
-		c.JSON(400, gin.H{"error": "invalid body"})
-		return
-	}
-	channelRaw := ""
-	if body.Channel != nil {
-		channelRaw = *body.Channel
-	} else if body.Provider != nil {
-		channelRaw = *body.Provider
-	}
-	channel := strings.ToLower(strings.TrimSpace(channelRaw))
-	if channel == "" {
-		c.JSON(400, gin.H{"error": "invalid channel"})
-		return
-	}
-
-	normalizedMap := sanitizedOAuthModelAlias(map[string][]config.OAuthModelAlias{channel: body.Aliases})
-	normalized := normalizedMap[channel]
-	if len(normalized) == 0 {
-		if h.cfg.OAuthModelAlias == nil {
-			c.JSON(404, gin.H{"error": "channel not found"})
-			return
-		}
-		if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-			c.JSON(404, gin.H{"error": "channel not found"})
-			return
-		}
-		delete(h.cfg.OAuthModelAlias, channel)
-		if len(h.cfg.OAuthModelAlias) == 0 {
-			h.cfg.OAuthModelAlias = nil
-		}
-		h.persist(c)
-		return
-	}
-	if h.cfg.OAuthModelAlias == nil {
-		h.cfg.OAuthModelAlias = make(map[string][]config.OAuthModelAlias)
-	}
-	h.cfg.OAuthModelAlias[channel] = normalized
-	h.persist(c)
-}
-
-func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
-	channel := strings.ToLower(strings.TrimSpace(c.Query("channel")))
-	if channel == "" {
-		channel = strings.ToLower(strings.TrimSpace(c.Query("provider")))
-	}
-	if channel == "" {
-		c.JSON(400, gin.H{"error": "missing channel"})
-		return
-	}
-	if h.cfg.OAuthModelAlias == nil {
-		c.JSON(404, gin.H{"error": "channel not found"})
-		return
-	}
-	if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-		c.JSON(404, gin.H{"error": "channel not found"})
-		return
-	}
-	delete(h.cfg.OAuthModelAlias, channel)
-	if len(h.cfg.OAuthModelAlias) == 0 {
-		h.cfg.OAuthModelAlias = nil
-	}
-	h.persist(c)
 }
 
 // codex-api-key: []CodexKey
@@ -1114,6 +1103,29 @@ func normalizedOpenAICompatibilityEntries(entries []config.OpenAICompatibility) 
 	return out
 }
 
+func normalizedProviderEntries(entries []config.Provider) []config.Provider {
+	if len(entries) == 0 {
+		return nil
+	}
+	copied := make([]config.Provider, len(entries))
+	for i := range entries {
+		entry := entries[i]
+		if len(entry.APIKeyEntries) > 0 {
+			entry.APIKeyEntries = append([]config.ProviderAPIKey(nil), entry.APIKeyEntries...)
+		}
+		if len(entry.Models) > 0 {
+			entry.Models = append([]config.ProviderModel(nil), entry.Models...)
+		}
+		if len(entry.Headers) > 0 {
+			entry.Headers = config.NormalizeHeaders(entry.Headers)
+		}
+		copied[i] = entry
+	}
+	cfg := config.Config{Providers: copied}
+	cfg.SanitizeProviders()
+	return cfg.Providers
+}
+
 func normalizeClaudeKey(entry *config.ClaudeKey) {
 	if entry == nil {
 		return
@@ -1189,28 +1201,6 @@ func normalizeVertexCompatKey(entry *config.VertexCompatKey) {
 		normalized = append(normalized, model)
 	}
 	entry.Models = normalized
-}
-
-func sanitizedOAuthModelAlias(entries map[string][]config.OAuthModelAlias) map[string][]config.OAuthModelAlias {
-	if len(entries) == 0 {
-		return nil
-	}
-	copied := make(map[string][]config.OAuthModelAlias, len(entries))
-	for channel, aliases := range entries {
-		if len(aliases) == 0 {
-			continue
-		}
-		copied[channel] = append([]config.OAuthModelAlias(nil), aliases...)
-	}
-	if len(copied) == 0 {
-		return nil
-	}
-	cfg := config.Config{OAuthModelAlias: copied}
-	cfg.SanitizeOAuthModelAlias()
-	if len(cfg.OAuthModelAlias) == 0 {
-		return nil
-	}
-	return cfg.OAuthModelAlias
 }
 
 // GetAmpCode returns the complete ampcode configuration.

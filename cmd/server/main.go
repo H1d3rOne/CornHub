@@ -31,8 +31,6 @@ import (
 	_ "github.com/router-for-me/CLIProxyAPI/v7/internal/translator"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/tui"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -52,24 +50,10 @@ func init() {
 }
 
 // main is the entry point of the application.
-// It parses command-line flags, loads configuration, and starts the appropriate
-// service based on the provided flags (login, codex-login, or server mode).
+// It parses command-line flags, loads configuration, and starts the proxy service.
 func main() {
 	fmt.Printf("CLIProxyAPI Version: %s, Commit: %s, BuiltAt: %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
 
-	// Command-line flags to control the application's behavior.
-	var login bool
-	var codexLogin bool
-	var codexDeviceLogin bool
-	var claudeLogin bool
-	var noBrowser bool
-	var oauthCallbackPort int
-	var antigravityLogin bool
-	var kimiLogin bool
-	var xaiLogin bool
-	var projectID string
-	var vertexImport string
-	var vertexImportPrefix string
 	var configPath string
 	var password string
 	var homeJWT string
@@ -78,20 +62,7 @@ func main() {
 	var standalone bool
 	var localModel bool
 
-	// Define command-line flags for different operation modes.
-	flag.BoolVar(&login, "login", false, "Login Google Account")
-	flag.BoolVar(&codexLogin, "codex-login", false, "Login to Codex using OAuth")
-	flag.BoolVar(&codexDeviceLogin, "codex-device-login", false, "Login to Codex using device code flow")
-	flag.BoolVar(&claudeLogin, "claude-login", false, "Login to Claude using OAuth")
-	flag.BoolVar(&noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
-	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
-	flag.BoolVar(&antigravityLogin, "antigravity-login", false, "Login to Antigravity using OAuth")
-	flag.BoolVar(&kimiLogin, "kimi-login", false, "Login to Kimi using OAuth")
-	flag.BoolVar(&xaiLogin, "xai-login", false, "Login to xAI using OAuth")
-	flag.StringVar(&projectID, "project_id", "", "Project ID (Gemini only, not required)")
 	flag.StringVar(&configPath, "config", DefaultConfigPath, "Configure File Path")
-	flag.StringVar(&vertexImport, "vertex-import", "", "Import Vertex service account key JSON file")
-	flag.StringVar(&vertexImportPrefix, "vertex-import-prefix", "", "Prefix for Vertex model namespacing (use with -vertex-import)")
 	flag.StringVar(&password, "password", "", "")
 	flag.StringVar(&homeJWT, "home-jwt", "", "Home control plane JWT for mTLS certificate bootstrap and connection")
 	flag.BoolVar(&homeDisableClusterDiscovery, "home-disable-cluster-discovery", false, "Disable Home CLUSTER NODES discovery and keep using the configured -home-jwt address")
@@ -146,7 +117,7 @@ func main() {
 		gitStorePassword     string
 		gitStoreBranch       string
 		gitStoreLocalPath    string
-		gitStoreInst         *store.GitTokenStore
+		gitStoreInst         *store.GitConfigStore
 		gitStoreRoot         string
 		useObjectStore       bool
 		objectStoreEndpoint  string
@@ -154,7 +125,7 @@ func main() {
 		objectStoreSecret    string
 		objectStoreBucket    string
 		objectStoreLocalPath string
-		objectStoreInst      *store.ObjectTokenStore
+		objectStoreInst      *store.ObjectConfigStore
 	)
 
 	wd, err := os.Getwd()
@@ -312,7 +283,7 @@ func main() {
 		})
 		cancel()
 		if err != nil {
-			log.Errorf("failed to initialize postgres token store: %v", err)
+			log.Errorf("failed to initialize postgres config store: %v", err)
 			return
 		}
 		examplePath := filepath.Join(wd, "config.example.yaml")
@@ -326,8 +297,7 @@ func main() {
 		configFilePath = pgStoreInst.ConfigPath()
 		cfg, err = config.LoadConfigOptional(configFilePath, isCloudDeploy)
 		if err == nil {
-			cfg.AuthDir = pgStoreInst.AuthDir()
-			log.Infof("postgres-backed token store enabled, workspace path: %s", pgStoreInst.WorkDir())
+			log.Infof("postgres-backed config store enabled, workspace path: %s", pgStoreInst.WorkDir())
 		}
 	} else if useObjectStore {
 		if objectStoreLocalPath == "" {
@@ -374,9 +344,9 @@ func main() {
 			UseSSL:    useSSL,
 			PathStyle: true,
 		}
-		objectStoreInst, err = store.NewObjectTokenStore(objCfg)
+		objectStoreInst, err = store.NewObjectConfigStore(objCfg)
 		if err != nil {
-			log.Errorf("failed to initialize object token store: %v", err)
+			log.Errorf("failed to initialize object config store: %v", err)
 			return
 		}
 		examplePath := filepath.Join(wd, "config.example.yaml")
@@ -393,8 +363,7 @@ func main() {
 			if cfg == nil {
 				cfg = &config.Config{}
 			}
-			cfg.AuthDir = objectStoreInst.AuthDir()
-			log.Infof("object-backed token store enabled, bucket: %s", objectStoreBucket)
+			log.Infof("object-backed config store enabled, bucket: %s", objectStoreBucket)
 		}
 	} else if useGitStore {
 		if gitStoreLocalPath == "" {
@@ -405,11 +374,10 @@ func main() {
 			}
 		}
 		gitStoreRoot = filepath.Join(gitStoreLocalPath, "gitstore")
-		authDir := filepath.Join(gitStoreRoot, "auths")
-		gitStoreInst = store.NewGitTokenStore(gitStoreRemoteURL, gitStoreUser, gitStorePassword, gitStoreBranch)
-		gitStoreInst.SetBaseDir(authDir)
+		gitStoreInst = store.NewGitConfigStore(gitStoreRemoteURL, gitStoreUser, gitStorePassword, gitStoreBranch)
+		gitStoreInst.SetBaseDir(gitStoreRoot)
 		if errRepo := gitStoreInst.EnsureRepository(); errRepo != nil {
-			log.Errorf("failed to prepare git token store: %v", errRepo)
+			log.Errorf("failed to prepare git config store: %v", errRepo)
 			return
 		}
 		configFilePath = gitStoreInst.ConfigPath()
@@ -437,8 +405,7 @@ func main() {
 		}
 		cfg, err = config.LoadConfigOptional(configFilePath, isCloudDeploy)
 		if err == nil {
-			cfg.AuthDir = gitStoreInst.AuthDir()
-			log.Infof("git-backed token store enabled, repository path: %s", gitStoreRoot)
+			log.Infof("git-backed config store enabled, repository path: %s", gitStoreRoot)
 		}
 	} else if configPath != "" {
 		configFilePath = configPath
@@ -486,7 +453,6 @@ func main() {
 	}
 	redisqueue.SetUsageStatisticsEnabled(cfg.UsageStatisticsEnabled)
 	redisqueue.SetRetentionSeconds(cfg.RedisUsageQueueRetentionSeconds)
-	coreauth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 
 	if err = logging.ConfigureLogOutput(cfg); err != nil {
 		log.Errorf("failed to configure log output: %v", err)
@@ -498,149 +464,22 @@ func main() {
 	// Set the log level based on the configuration.
 	util.SetLogLevel(cfg)
 
-	if resolvedAuthDir, errResolveAuthDir := util.ResolveAuthDir(cfg.AuthDir); errResolveAuthDir != nil {
-		log.Errorf("failed to resolve auth directory: %v", errResolveAuthDir)
-		return
-	} else {
-		cfg.AuthDir = resolvedAuthDir
-	}
 	managementasset.SetCurrentConfig(cfg)
-
-	// Create login options to be used in authentication flows.
-	options := &cmd.LoginOptions{
-		NoBrowser:    noBrowser,
-		CallbackPort: oauthCallbackPort,
-	}
-
-	// Register the shared token store once so all components use the same persistence backend.
-	if usePostgresStore {
-		sdkAuth.RegisterTokenStore(pgStoreInst)
-	} else if useObjectStore {
-		sdkAuth.RegisterTokenStore(objectStoreInst)
-	} else if useGitStore {
-		sdkAuth.RegisterTokenStore(gitStoreInst)
-	} else {
-		sdkAuth.RegisterTokenStore(sdkAuth.NewFileTokenStore())
-	}
 
 	// Register built-in access providers before constructing services.
 	configaccess.Register(&cfg.SDKConfig)
 
-	// Handle different command modes based on the provided flags.
-
-	if vertexImport != "" {
-		// Handle Vertex service account import
-		cmd.DoVertexImport(cfg, vertexImport, vertexImportPrefix)
-	} else if login {
-		// Handle Google/Gemini login
-		cmd.DoLogin(cfg, projectID, options)
-	} else if antigravityLogin {
-		// Handle Antigravity login
-		cmd.DoAntigravityLogin(cfg, options)
-	} else if codexLogin {
-		// Handle Codex login
-		cmd.DoCodexLogin(cfg, options)
-	} else if codexDeviceLogin {
-		// Handle Codex device-code login
-		cmd.DoCodexDeviceLogin(cfg, options)
-	} else if claudeLogin {
-		// Handle Claude login
-		cmd.DoClaudeLogin(cfg, options)
-	} else if kimiLogin {
-		cmd.DoKimiLogin(cfg, options)
-	} else if xaiLogin {
-		cmd.DoXAILogin(cfg, options)
-	} else {
-		// In cloud deploy mode without config file, just wait for shutdown signals
-		if isCloudDeploy && !configFileExists {
-			// No config file available, just wait for shutdown
-			cmd.WaitForCloudDeploy()
-			return
-		}
-		if localModel && (!tuiMode || standalone) {
-			log.Info("Local model mode: using embedded model catalog, remote model updates disabled")
-		}
-		if tuiMode {
-			if standalone {
-				// Standalone mode: start an embedded local server and connect TUI client to it.
-				managementasset.StartAutoUpdater(context.Background(), configFilePath)
-				misc.StartAntigravityVersionUpdater(context.Background())
-				if !localModel && !cfg.Home.Enabled {
-					registry.StartModelsUpdater(context.Background())
-				} else if cfg.Home.Enabled {
-					log.Info("Home mode: remote model updates disabled")
-				}
-				hook := tui.NewLogHook(2000)
-				hook.SetFormatter(&logging.LogFormatter{})
-				log.AddHook(hook)
-
-				origStdout := os.Stdout
-				origStderr := os.Stderr
-				origLogOutput := log.StandardLogger().Out
-				log.SetOutput(io.Discard)
-
-				devNull, errOpenDevNull := os.Open(os.DevNull)
-				if errOpenDevNull == nil {
-					os.Stdout = devNull
-					os.Stderr = devNull
-				}
-
-				restoreIO := func() {
-					os.Stdout = origStdout
-					os.Stderr = origStderr
-					log.SetOutput(origLogOutput)
-					if devNull != nil {
-						_ = devNull.Close()
-					}
-				}
-
-				localMgmtPassword := fmt.Sprintf("tui-%d-%d", os.Getpid(), time.Now().UnixNano())
-				if password == "" {
-					password = localMgmtPassword
-				}
-
-				cancel, done := cmd.StartServiceBackground(cfg, configFilePath, password)
-
-				client := tui.NewClient(cfg.Port, password)
-				ready := false
-				backoff := 100 * time.Millisecond
-				for i := 0; i < 30; i++ {
-					if _, errGetConfig := client.GetConfig(); errGetConfig == nil {
-						ready = true
-						break
-					}
-					time.Sleep(backoff)
-					if backoff < time.Second {
-						backoff = time.Duration(float64(backoff) * 1.5)
-					}
-				}
-
-				if !ready {
-					restoreIO()
-					cancel()
-					<-done
-					fmt.Fprintf(os.Stderr, "TUI error: embedded server is not ready\n")
-					return
-				}
-
-				if errRun := tui.Run(cfg.Port, password, hook, origStdout); errRun != nil {
-					restoreIO()
-					fmt.Fprintf(os.Stderr, "TUI error: %v\n", errRun)
-				} else {
-					restoreIO()
-				}
-
-				cancel()
-				<-done
-			} else {
-				// Default TUI mode: pure management client.
-				// The proxy server must already be running.
-				if errRun := tui.Run(cfg.Port, password, nil, os.Stdout); errRun != nil {
-					fmt.Fprintf(os.Stderr, "TUI error: %v\n", errRun)
-				}
-			}
-		} else {
-			// Start the main proxy service
+	// In cloud deploy mode without config file, just wait for shutdown signals.
+	if isCloudDeploy && !configFileExists {
+		cmd.WaitForCloudDeploy()
+		return
+	}
+	if localModel && (!tuiMode || standalone) {
+		log.Info("Local model mode: using embedded model catalog, remote model updates disabled")
+	}
+	if tuiMode {
+		if standalone {
+			// Standalone mode: start an embedded local server and connect TUI client to it.
 			managementasset.StartAutoUpdater(context.Background(), configFilePath)
 			misc.StartAntigravityVersionUpdater(context.Background())
 			if !localModel && !cfg.Home.Enabled {
@@ -648,7 +487,83 @@ func main() {
 			} else if cfg.Home.Enabled {
 				log.Info("Home mode: remote model updates disabled")
 			}
-			cmd.StartService(cfg, configFilePath, password)
+			hook := tui.NewLogHook(2000)
+			hook.SetFormatter(&logging.LogFormatter{})
+			log.AddHook(hook)
+
+			origStdout := os.Stdout
+			origStderr := os.Stderr
+			origLogOutput := log.StandardLogger().Out
+			log.SetOutput(io.Discard)
+
+			devNull, errOpenDevNull := os.Open(os.DevNull)
+			if errOpenDevNull == nil {
+				os.Stdout = devNull
+				os.Stderr = devNull
+			}
+
+			restoreIO := func() {
+				os.Stdout = origStdout
+				os.Stderr = origStderr
+				log.SetOutput(origLogOutput)
+				if devNull != nil {
+					_ = devNull.Close()
+				}
+			}
+
+			localMgmtPassword := fmt.Sprintf("tui-%d-%d", os.Getpid(), time.Now().UnixNano())
+			if password == "" {
+				password = localMgmtPassword
+			}
+
+			cancel, done := cmd.StartServiceBackground(cfg, configFilePath, password)
+
+			client := tui.NewClient(cfg.Port, password)
+			ready := false
+			backoff := 100 * time.Millisecond
+			for i := 0; i < 30; i++ {
+				if _, errGetConfig := client.GetConfig(); errGetConfig == nil {
+					ready = true
+					break
+				}
+				time.Sleep(backoff)
+				if backoff < time.Second {
+					backoff = time.Duration(float64(backoff) * 1.5)
+				}
+			}
+
+			if !ready {
+				restoreIO()
+				cancel()
+				<-done
+				fmt.Fprintf(os.Stderr, "TUI error: embedded server is not ready\n")
+				return
+			}
+
+			if errRun := tui.Run(cfg.Port, password, hook, origStdout); errRun != nil {
+				restoreIO()
+				fmt.Fprintf(os.Stderr, "TUI error: %v\n", errRun)
+			} else {
+				restoreIO()
+			}
+
+			cancel()
+			<-done
+		} else {
+			// Default TUI mode: pure management client.
+			// The proxy server must already be running.
+			if errRun := tui.Run(cfg.Port, password, nil, os.Stdout); errRun != nil {
+				fmt.Fprintf(os.Stderr, "TUI error: %v\n", errRun)
+			}
 		}
+	} else {
+		managementasset.StartAutoUpdater(context.Background(), configFilePath)
+		misc.StartAntigravityVersionUpdater(context.Background())
+		if !localModel && !cfg.Home.Enabled {
+			registry.StartModelsUpdater(context.Background())
+		} else if cfg.Home.Enabled {
+			log.Info("Home mode: remote model updates disabled")
+		}
+		cmd.StartService(cfg, configFilePath, password)
 	}
 }

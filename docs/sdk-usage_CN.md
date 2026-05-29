@@ -41,7 +41,7 @@ if err := svc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 }
 ```
 
-服务内部会管理配置与认证文件的监听、后台令牌刷新与优雅关闭。取消上下文即可停止服务。
+服务内部会管理配置监听、后台凭据状态刷新与优雅关闭。取消上下文即可停止服务。
 
 ## 服务器可选项（中间件、路由、日志）
 
@@ -81,7 +81,7 @@ svc, _ := cliproxy.NewBuilder().
 服务内部使用核心 `auth.Manager` 负责选择、执行、自动刷新。内嵌时可自定义其传输或钩子：
 
 ```go
-core := coreauth.NewManager(coreauth.NewFileStore(cfg.AuthDir), nil, nil)
+core := coreauth.NewManager(nil, nil, nil)
 core.SetRoundTripperProvider(myRTProvider) // 按账户返回 *http.Transport
 
 svc, _ := cliproxy.NewBuilder().
@@ -158,7 +158,6 @@ _ = svc.Shutdown(ctx)
 
 ## 说明
 
-- 热更新：`config.yaml` 与 `auths/` 变化会被自动侦测并应用。
+- 热更新：`config.yaml` 变化会被自动侦测并应用。
 - 请求日志可通过管理 API 在运行时开关。
 - `gemini-web.*` 相关配置在内嵌服务器中会被遵循。
-

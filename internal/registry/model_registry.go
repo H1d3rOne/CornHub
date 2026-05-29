@@ -96,8 +96,8 @@ type ModelRegistration struct {
 	Count int
 	// LastUpdated tracks when this registration was last modified
 	LastUpdated time.Time
-	// QuotaExceededClients tracks which clients have exceeded quota for this model
-	QuotaExceededClients map[string]*time.Time
+	// UnavailableClients tracks which clients have became temporarily unavailable for this model
+	UnavailableClients map[string]*time.Time
 	// Providers tracks available clients grouped by provider identifier
 	Providers map[string]int
 	// SuspendedClients tracks temporarily disabled clients keyed by client ID
@@ -190,7 +190,7 @@ func (r *ModelRegistry) SetHook(hook ModelRegistryHook) {
 }
 
 const defaultModelRegistryHookTimeout = 5 * time.Second
-const modelQuotaExceededWindow = 5 * time.Minute
+const modelUnavailableWindow = 5 * time.Minute
 
 func (r *ModelRegistry) triggerModelsRegistered(provider, clientID string, models []*ModelInfo) {
 	hook := r.hook
@@ -395,8 +395,8 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 			// Re-registering an existing client/model binding starts a fresh registry
 			// snapshot for that binding. Cooldown and suspension are transient
 			// scheduling state and must not survive this reconciliation step.
-			if reg.QuotaExceededClients != nil {
-				delete(reg.QuotaExceededClients, clientID)
+			if reg.UnavailableClients != nil {
+				delete(reg.UnavailableClients, clientID)
 			}
 			if reg.SuspendedClients != nil {
 				delete(reg.SuspendedClients, clientID)
@@ -473,12 +473,12 @@ func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *Mo
 	}
 
 	registration := &ModelRegistration{
-		Info:                 cloneModelInfo(model),
-		InfoByProvider:       make(map[string]*ModelInfo),
-		Count:                1,
-		LastUpdated:          now,
-		QuotaExceededClients: make(map[string]*time.Time),
-		SuspendedClients:     make(map[string]string),
+		Info:               cloneModelInfo(model),
+		InfoByProvider:     make(map[string]*ModelInfo),
+		Count:              1,
+		LastUpdated:        now,
+		UnavailableClients: make(map[string]*time.Time),
+		SuspendedClients:   make(map[string]string),
 	}
 	if provider != "" {
 		registration.Providers = map[string]int{provider: 1}
@@ -495,8 +495,8 @@ func (r *ModelRegistry) removeModelRegistration(clientID, modelID, provider stri
 	}
 	registration.Count--
 	registration.LastUpdated = now
-	if registration.QuotaExceededClients != nil {
-		delete(registration.QuotaExceededClients, clientID)
+	if registration.UnavailableClients != nil {
+		delete(registration.UnavailableClients, clientID)
 	}
 	if registration.SuspendedClients != nil {
 		delete(registration.SuspendedClients, clientID)
@@ -597,7 +597,7 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 			registration.LastUpdated = now
 
 			// Remove quota tracking for this client
-			delete(registration.QuotaExceededClients, clientID)
+			delete(registration.UnavailableClients, clientID)
 			if registration.SuspendedClients != nil {
 				delete(registration.SuspendedClients, clientID)
 			}
@@ -636,36 +636,36 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 	r.triggerModelsUnregistered(provider, clientID)
 }
 
-// SetModelQuotaExceeded marks a model as quota exceeded for a specific client
+// SetModelUnavailable marks a model as temporarily unavailable for a specific client
 // Parameters:
-//   - clientID: The client that exceeded quota
-//   - modelID: The model that exceeded quota
-func (r *ModelRegistry) SetModelQuotaExceeded(clientID, modelID string) {
+//   - clientID: The client that became temporarily unavailable
+//   - modelID: The model that became temporarily unavailable
+func (r *ModelRegistry) SetModelUnavailable(clientID, modelID string) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.ensureAvailableModelsCacheLocked()
 
 	if registration, exists := r.models[modelID]; exists {
 		now := time.Now()
-		registration.QuotaExceededClients[clientID] = &now
+		registration.UnavailableClients[clientID] = &now
 		r.invalidateAvailableModelsCacheLocked()
-		log.Debugf("Marked model %s as quota exceeded for client %s", modelID, clientID)
+		log.Debugf("Marked model %s as temporarily unavailable for client %s", modelID, clientID)
 	}
 }
 
-// ClearModelQuotaExceeded removes quota exceeded status for a model and client
+// ClearModelUnavailable removes temporarily unavailable status for a model and client
 // Parameters:
-//   - clientID: The client to clear quota status for
-//   - modelID: The model to clear quota status for
-func (r *ModelRegistry) ClearModelQuotaExceeded(clientID, modelID string) {
+//   - clientID: The client to clear unavailable status for
+//   - modelID: The model to clear unavailable status for
+func (r *ModelRegistry) ClearModelUnavailable(clientID, modelID string) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.ensureAvailableModelsCacheLocked()
 
 	if registration, exists := r.models[modelID]; exists {
-		delete(registration.QuotaExceededClients, clientID)
+		delete(registration.UnavailableClients, clientID)
 		r.invalidateAvailableModelsCacheLocked()
-		// log.Debugf("Cleared quota exceeded status for model %s and client %s", modelID, clientID)
+		// log.Debugf("Cleared temporarily unavailable status for model %s and client %s", modelID, clientID)
 	}
 }
 
@@ -794,11 +794,11 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 		availableClients := registration.Count
 
 		expiredClients := 0
-		for _, quotaTime := range registration.QuotaExceededClients {
-			if quotaTime == nil {
+		for _, unavailableTime := range registration.UnavailableClients {
+			if unavailableTime == nil {
 				continue
 			}
-			recoveryAt := quotaTime.Add(modelQuotaExceededWindow)
+			recoveryAt := unavailableTime.Add(modelUnavailableWindow)
 			if now.Before(recoveryAt) {
 				expiredClients++
 				if expiresAt.IsZero() || recoveryAt.Before(expiresAt) {
@@ -946,15 +946,15 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 		cooldownSuspended := 0
 		otherSuspended := 0
 		if ok && registration != nil {
-			if registration.QuotaExceededClients != nil {
-				for clientID, quotaTime := range registration.QuotaExceededClients {
+			if registration.UnavailableClients != nil {
+				for clientID, unavailableTime := range registration.UnavailableClients {
 					if clientID == "" {
 						continue
 					}
 					if p, okProvider := r.clientProviders[clientID]; !okProvider || p != provider {
 						continue
 					}
-					if quotaTime != nil && now.Sub(*quotaTime) < modelQuotaExceededWindow {
+					if unavailableTime != nil && now.Sub(*unavailableTime) < modelUnavailableWindow {
 						expiredClients++
 					}
 				}
@@ -1009,10 +1009,10 @@ func (r *ModelRegistry) GetModelCount(modelID string) int {
 	if registration, exists := r.models[modelID]; exists {
 		now := time.Now()
 
-		// Count clients that have exceeded quota but haven't recovered yet
+		// Count clients that have became temporarily unavailable but haven't recovered yet
 		expiredClients := 0
-		for _, quotaTime := range registration.QuotaExceededClients {
-			if quotaTime != nil && now.Sub(*quotaTime) < modelQuotaExceededWindow {
+		for _, unavailableTime := range registration.UnavailableClients {
+			if unavailableTime != nil && now.Sub(*unavailableTime) < modelUnavailableWindow {
 				expiredClients++
 			}
 		}
@@ -1224,9 +1224,9 @@ func (r *ModelRegistry) CleanupExpiredQuotas() {
 	invalidated := false
 
 	for modelID, registration := range r.models {
-		for clientID, quotaTime := range registration.QuotaExceededClients {
-			if quotaTime != nil && now.Sub(*quotaTime) >= modelQuotaExceededWindow {
-				delete(registration.QuotaExceededClients, clientID)
+		for clientID, unavailableTime := range registration.UnavailableClients {
+			if unavailableTime != nil && now.Sub(*unavailableTime) >= modelUnavailableWindow {
+				delete(registration.UnavailableClients, clientID)
 				invalidated = true
 				log.Debugf("Cleaned up expired quota tracking for model %s, client %s", modelID, clientID)
 			}
@@ -1280,7 +1280,7 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 
 // GetModelsForClient returns the models registered for a specific client.
 // Parameters:
-//   - clientID: The client identifier (typically auth file name or auth ID)
+//   - clientID: The client identifier (typically credential ID)
 //
 // Returns:
 //   - []*ModelInfo: List of models registered for this client, nil if client not found

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	antigravityauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/antigravity"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
@@ -31,7 +32,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	antigravityclaude "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/antigravity/claude"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v7/sdk/auth"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
@@ -402,7 +402,8 @@ func decideAntigravity429(body []byte) antigravity429Decision {
 }
 
 func antigravityCreditsRetryEnabled(cfg *config.Config) bool {
-	return cfg != nil && cfg.QuotaExceeded.AntigravityCredits
+	_ = cfg
+	return false
 }
 
 func clearAntigravityCreditsFailureState(auth *cliproxyauth.Auth) {
@@ -1816,7 +1817,8 @@ func (e *AntigravityExecutor) fetchAntigravityProjectID(ctx context.Context, aut
 	}
 
 	httpClient := newAntigravityHTTPClient(ctx, e.cfg, auth, 0)
-	projectID, errFetch := sdkAuth.FetchAntigravityProjectID(ctx, token, httpClient)
+	authSvc := antigravityauth.NewAntigravityAuth(e.cfg, httpClient)
+	projectID, errFetch := authSvc.FetchProjectID(ctx, token)
 	if errFetch != nil {
 		return "", errFetch
 	}

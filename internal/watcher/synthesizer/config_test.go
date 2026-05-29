@@ -507,6 +507,67 @@ func TestConfigSynthesizer_OpenAICompat_WithModelsHash(t *testing.T) {
 	}
 }
 
+func TestConfigSynthesizer_GenericProviders(t *testing.T) {
+	synth := NewConfigSynthesizer()
+	ctx := &SynthesisContext{
+		Config: &config.Config{
+			Providers: []config.Provider{
+				{
+					Name:    "openrouter",
+					Type:    config.ProviderProtocolOpenAICompatible,
+					BaseURL: "https://openrouter.ai/api/v1",
+					APIKeyEntries: []config.ProviderAPIKey{
+						{APIKey: "k1", ProxyURL: "http://proxy1"},
+						{APIKey: "k2"},
+					},
+					Headers: map[string]string{"HTTP-Referer": "https://example.com"},
+					Models: []config.ProviderModel{
+						{Name: "anthropic/claude-sonnet-4", Alias: "claude-sonnet-4"},
+					},
+				},
+			},
+		},
+		Now:         time.Now(),
+		IDGenerator: NewStableIDGenerator(),
+	}
+
+	auths, err := synth.Synthesize(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(auths) != 2 {
+		t.Fatalf("expected 2 auths, got %d", len(auths))
+	}
+	first := auths[0]
+	if first.Provider != "openrouter" {
+		t.Fatalf("expected provider openrouter, got %s", first.Provider)
+	}
+	if first.Label != "openrouter" {
+		t.Fatalf("expected label openrouter, got %s", first.Label)
+	}
+	if first.ProxyURL != "http://proxy1" {
+		t.Fatalf("expected proxy http://proxy1, got %s", first.ProxyURL)
+	}
+	if first.Attributes["provider_key"] != "openrouter" {
+		t.Fatalf("expected provider_key openrouter, got %s", first.Attributes["provider_key"])
+	}
+	if first.Attributes["compat_name"] != "openrouter" {
+		t.Fatalf("expected compat_name openrouter, got %s", first.Attributes["compat_name"])
+	}
+	if first.Attributes["base_url"] != "https://openrouter.ai/api/v1" {
+		t.Fatalf("expected base_url, got %s", first.Attributes["base_url"])
+	}
+	if first.Attributes["api_key"] != "k1" {
+		t.Fatalf("expected api_key k1, got %s", first.Attributes["api_key"])
+	}
+	if first.Attributes["header:HTTP-Referer"] != "https://example.com" {
+		t.Fatalf("expected header attr, got %s", first.Attributes["header:HTTP-Referer"])
+	}
+	if first.Attributes["models_hash"] == "" {
+		t.Fatal("expected models_hash")
+	}
+}
+
 func TestConfigSynthesizer_OpenAICompat_FallbackWithModels(t *testing.T) {
 	synth := NewConfigSynthesizer()
 	ctx := &SynthesisContext{
@@ -618,6 +679,14 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 			OpenAICompatibility: []config.OpenAICompatibility{
 				{Name: "compat", BaseURL: "https://compat.api"},
 			},
+			Providers: []config.Provider{
+				{
+					Name:    "openrouter",
+					Type:    config.ProviderProtocolOpenAICompatible,
+					BaseURL: "https://openrouter.ai/api/v1",
+					APIKey:  "provider-key",
+				},
+			},
 			VertexCompatAPIKey: []config.VertexCompatKey{
 				{APIKey: "vertex-key", BaseURL: "https://vertex.api"},
 			},
@@ -630,8 +699,8 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(auths) != 5 {
-		t.Fatalf("expected 5 auths, got %d", len(auths))
+	if len(auths) != 6 {
+		t.Fatalf("expected 6 auths, got %d", len(auths))
 	}
 
 	providers := make(map[string]bool)
@@ -639,7 +708,7 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 		providers[a.Provider] = true
 	}
 
-	expected := []string{"gemini", "claude", "codex", "compat", "vertex"}
+	expected := []string{"gemini", "claude", "codex", "compat", "openrouter", "vertex"}
 	for _, p := range expected {
 		if !providers[p] {
 			t.Errorf("expected provider %s not found", p)

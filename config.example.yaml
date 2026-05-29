@@ -32,9 +32,6 @@ remote-management:
   # GitHub repository for the management control panel. Accepts a repository URL or releases API URL.
   panel-github-repository: "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
 
-# Authentication directory (supports ~ for home directory)
-auth-dir: "~/.cli-proxy-api"
-
 # API keys for authentication
 api-keys:
   - "your-api-key-1"
@@ -103,16 +100,6 @@ disable-image-generation: false
 # Base model used when proxying gpt-image-2 via the hosted image_generation tool (Responses API).
 # Must start with "gpt-" (case-insensitive). If unset or invalid, defaults to "gpt-5.4-mini".
 # gpt-image-2-base-model: "gpt-5.4-mini"
-
-# Core auth auto-refresh worker pool size (OAuth/file-based auth token refresh).
-# When > 0, overrides the default worker count (16).
-# auth-auto-refresh-workers: 16
-
-# Quota exceeded behavior
-quota-exceeded:
-  switch-project: true # Whether to automatically switch to another project when a quota is exceeded
-  switch-preview-model: true # Whether to automatically switch to a preview model when a quota is exceeded
-  antigravity-credits: true # Whether to use credits as last-resort fallback when all free-tier auths are exhausted for Claude models
 
 # Routing strategy for selecting credentials when multiple match.
 routing:
@@ -236,45 +223,48 @@ nonstream-keepalive-interval: 0
 #   timeout: "600"
 #   stabilize-device-profile: false  # optional, default false; set true to enable per-auth/API-key fingerprint pinning
 
-# Default headers for Codex OAuth model requests.
-# These are used only for file-backed/OAuth Codex requests when the client
-# does not send the header. `user-agent` applies to HTTP and websocket requests;
-# `beta-features` only applies to websocket requests. They do not apply to codex-api-key entries.
+# Default headers for Codex model requests when the client does not send them.
+# `user-agent` applies to HTTP and websocket requests; `beta-features` only applies to websockets.
 # codex-header-defaults:
 #   user-agent: "codex_cli_rs/0.114.0 (Mac OS 14.2.0; x86_64) vscode/1.111.0"
 #   beta-features: "multi_agent"
 
-# OpenAI compatibility providers
-# openai-compatibility:
-#   - name: "openrouter" # The name of the provider; it will be used in the user agent and other places.
-#     disabled: false # optional: set to true to disable this provider without removing it
-#     prefix: "test" # optional: require calls like "test/kimi-k2" to target this provider's credentials
-#     base-url: "https://openrouter.ai/api/v1" # The base URL of the provider.
-#     disable-cooling: false # optional: per-provider override for auth/model cooldown scheduling
+# Generic upstream providers. OpenAI-compatible providers are exposed through
+# OpenAI, Claude Code, Codex, Gemini CLI, and OpenCode-compatible endpoints.
+# providers:
+#   - name: "openrouter"
+#     type: "openai-compatible"
+#     disabled: false
+#     prefix: "team-a" # optional: require calls like "team-a/claude-sonnet-4" to target this provider
+#     base-url: "https://openrouter.ai/api/v1"
+#     api-key: "sk-or-v1-..."
 #     headers:
-#       X-Custom-Header: "custom-value"
-#     api-key-entries:
-#       - api-key: "sk-or-v1-...b780"
-#         proxy-url: "socks5://proxy.example.com:1080" # optional: per-key proxy override
-#         # proxy-url: "direct" # optional: explicit direct connect for this credential
-#       - api-key: "sk-or-v1-...b781" # without proxy-url
-#     models: # The models supported by the provider.
-#       - name: "moonshotai/kimi-k2:free" # The actual model name.
-#         alias: "kimi-k2"               # The alias used in the API.
-#         image: false                   # optional: set true to allow this model on /v1/images/generations and /v1/images/edits
-#         thinking:                      # optional: omit to default to levels ["low","medium","high"]
+#       HTTP-Referer: "https://example.com"
+#       X-Title: "CLIProxyAPI"
+#     models:
+#       - name: "anthropic/claude-sonnet-4"
+#         alias: "claude-sonnet-4"
+#         image: false
+#         thinking:
 #           levels: ["low", "medium", "high"]
-#       # You may repeat the same alias to build an internal model pool.
-#       # The client still sees only one alias in the model list.
-#       # Requests to that alias will round-robin across the upstream names below,
-#       # and if the chosen upstream fails before producing output, the request will
-#       # continue with the next upstream model in the same alias pool.
+#   - name: "multi-key-provider"
+#     type: "openai-compatible"
+#     base-url: "https://api.example.com/v1"
+#     api-key-entries:
+#       - api-key: "sk-...01"
+#         proxy-url: "socks5://proxy.example.com:1080"
+#       - api-key: "sk-...02"
+#         proxy-url: "direct"
+#     models:
+#       # Repeat the same alias to build an internal model pool.
+#       # The client still sees one alias; upstream names can round-robin/fail over.
 #       - name: "deepseek-v3.1"
 #         alias: "claude-opus-4.66"
 #       - name: "glm-5"
 #         alias: "claude-opus-4.66"
-#       - name: "kimi-k2.5"
-#         alias: "claude-opus-4.66"
+
+# Legacy compatibility: existing openai-compatibility entries still work, but new
+# provider integrations should use providers: with type: openai-compatible.
 
 # Vertex API keys (Vertex-compatible endpoints, base-url is optional)
 # vertex-api-key:
@@ -296,13 +286,13 @@ nonstream-keepalive-interval: 0
 
 # Amp Integration
 # ampcode:
-#   # Configure upstream URL for Amp CLI OAuth and management features
+#   # Configure upstream URL for Amp CLI management and proxy features
 #   upstream-url: "https://ampcode.com"
-#   # Optional: Override API key for Amp upstream (otherwise uses env or file)
+#   # Optional: Override API key for Amp upstream (otherwise uses environment configuration)
 #   upstream-api-key: ""
 #   # Per-client upstream API key mapping
 #   # Maps client API keys (from top-level api-keys) to different Amp upstream API keys.
-#   # Useful when different clients need to use different Amp accounts/quotas.
+#   # Useful when different clients need to use different upstream accounts.
 #   # If a client key isn't mapped, falls back to upstream-api-key (default behavior).
 #   upstream-api-keys:
 #     - upstream-api-key: "amp_key_for_team_a"    # Upstream key to use for these clients
@@ -327,64 +317,6 @@ nonstream-keepalive-interval: 0
 #       to: "gemini-claude-sonnet-4-5-thinking"
 #     - from: "claude-haiku-4-5-20251001"
 #       to: "gemini-2.5-flash"
-
-# Global OAuth model name aliases (per channel)
-# These aliases rename model IDs for both model listing and request routing.
-# Supported channels: gemini-cli, vertex, aistudio, antigravity, claude, codex, kimi, xai.
-# NOTE: Aliases do not apply to gemini-api-key, codex-api-key, claude-api-key, openai-compatibility, vertex-api-key, or ampcode.
-# NOTE: Because aliases affect the merged /v1 model list and merged request routing, overlapping
-# client-visible names can become ambiguous across providers. /api/provider/{provider}/... helps
-# you select the protocol surface, but inference backend selection can still follow the resolved
-# model/alias. For strict backend pinning, use unique aliases/prefixes or avoid overlapping names.
-# You can repeat the same name with different aliases to expose multiple client model names.
-# oauth-model-alias:
-#   gemini-cli:
-#     - name: "gemini-2.5-pro"          # original model name under this channel
-#       alias: "g2.5p"                  # client-visible alias
-#       fork: true                      # when true, keep original and also add the alias as an extra model (default: false)
-#   vertex:
-#     - name: "gemini-2.5-pro"
-#       alias: "g2.5p"
-#   aistudio:
-#     - name: "gemini-2.5-pro"
-#       alias: "g2.5p"
-#   antigravity:
-#     - name: "gemini-3-pro-high"
-#       alias: "gemini-3-pro-preview"
-#   claude:
-#     - name: "claude-sonnet-4-5-20250929"
-#       alias: "cs4.5"
-#   codex:
-#     - name: "gpt-5"
-#       alias: "g5"
-#   kimi:
-#     - name: "kimi-k2.5"
-#       alias: "k2.5"
-#   xai:
-#     - name: "grok-4.3"
-#       alias: "grok-latest"
-
-# OAuth provider excluded models
-# oauth-excluded-models:
-#   gemini-cli:
-#     - "gemini-2.5-pro"     # exclude specific models (exact match)
-#     - "gemini-2.5-*"       # wildcard matching prefix (e.g. gemini-2.5-flash, gemini-2.5-pro)
-#     - "*-preview"          # wildcard matching suffix (e.g. gemini-3-pro-preview)
-#     - "*flash*"            # wildcard matching substring (e.g. gemini-2.5-flash-lite)
-#   vertex:
-#     - "gemini-3-pro-preview"
-#   aistudio:
-#     - "gemini-3-pro-preview"
-#   antigravity:
-#     - "gemini-3-pro-preview"
-#   claude:
-#     - "claude-3-5-haiku-20241022"
-#   codex:
-#     - "gpt-5-codex-mini"
-#   kimi:
-#     - "kimi-k2-thinking"
-#   xai:
-#     - "grok-3-mini"
 
 # Optional payload configuration
 # payload:
