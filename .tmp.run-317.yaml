@@ -1,0 +1,9 @@
+host: ""
+port: 317
+remote-management:
+  allow-remote: true
+  secret-key: "$2a$10$N27wDw1HwXv2vSRZGa8FGuxmEga8QHMlritT.LkruUYIWrMqFuqNe"
+  disable-control-panel: false
+api-keys:
+  - "local-dev-key"
+ws-auth: true

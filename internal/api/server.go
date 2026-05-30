@@ -34,6 +34,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/traffic"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
@@ -162,6 +163,9 @@ type Server struct {
 	// management handler
 	mgmt *managementHandlers.Handler
 
+	// traffic is the mitm-style client-side traffic interception manager.
+	traffic *traffic.Manager
+
 	// ampModule is the Amp routing module for model mapping hot-reload
 	ampModule *ampmodule.AmpModule
 
@@ -233,6 +237,12 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		}
 	}
 
+	// Traffic interception middleware (installed after request logging so logs
+	// capture the original request, and the traffic wrapper is outermost for
+	// response rewriting).
+	trafficManager := traffic.NewManager()
+	engine.Use(middleware.TrafficMiddleware(trafficManager))
+
 	engine.Use(corsMiddleware())
 	wd, err := os.Getwd()
 	if err != nil {
@@ -255,6 +265,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		currentPath:         wd,
 		envManagementSecret: envManagementSecret,
 		wsRoutes:            make(map[string]struct{}),
+		traffic:             trafficManager,
 	}
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	// Save initial YAML snapshot
@@ -272,6 +283,13 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	logDir := logging.ResolveLogDirectory(cfg)
 	s.mgmt.SetLogDirectory(logDir)
+	s.traffic.SetConfig(traffic.Config{
+		Enabled:       cfg.Traffic.Enabled,
+		MaxEntries:    cfg.Traffic.MaxEntries,
+		PersistToDisk: cfg.Traffic.PersistToDisk,
+		Rules:         cfg.Traffic.Rules,
+	}, logDir)
+	s.mgmt.SetTrafficManager(s.traffic)
 	s.localPassword = optionState.localPassword
 
 	// Home heartbeat gate: when home is enabled, block all endpoints with 503 until the
@@ -523,6 +541,15 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/ws-auth", s.mgmt.GetWebsocketAuth)
 		mgmt.PUT("/ws-auth", s.mgmt.PutWebsocketAuth)
 		mgmt.PATCH("/ws-auth", s.mgmt.PutWebsocketAuth)
+
+		mgmt.GET("/traffic-enabled", s.mgmt.GetTrafficEnabled)
+		mgmt.PUT("/traffic-enabled", s.mgmt.PutTrafficEnabled)
+		mgmt.PATCH("/traffic-enabled", s.mgmt.PutTrafficEnabled)
+		mgmt.GET("/traffic-rules", s.mgmt.GetTrafficRules)
+		mgmt.PUT("/traffic-rules", s.mgmt.PutTrafficRules)
+		mgmt.GET("/traffic", s.mgmt.GetTraffic)
+		mgmt.DELETE("/traffic", s.mgmt.DeleteTraffic)
+		mgmt.GET("/traffic/:id", s.mgmt.GetTrafficByID)
 
 		mgmt.GET("/ampcode", s.mgmt.GetAmpCode)
 		mgmt.GET("/ampcode/upstream-url", s.mgmt.GetAmpUpstreamURL)
@@ -1336,6 +1363,15 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 	if s.mgmt != nil {
 		s.mgmt.SetConfig(cfg)
 		s.mgmt.SetAuthManager(s.handlers.AuthManager)
+	}
+
+	if s.traffic != nil {
+		s.traffic.SetConfig(traffic.Config{
+			Enabled:       cfg.Traffic.Enabled,
+			MaxEntries:    cfg.Traffic.MaxEntries,
+			PersistToDisk: cfg.Traffic.PersistToDisk,
+			Rules:         cfg.Traffic.Rules,
+		}, logging.ResolveLogDirectory(cfg))
 	}
 
 	// Notify Amp module only when Amp config has changed.

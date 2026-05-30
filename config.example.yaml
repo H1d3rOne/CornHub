@@ -116,6 +116,22 @@ routing:
 # When true, enable authentication for the WebSocket API (/v1/ws).
 ws-auth: true
 
+# Client-side traffic interception (mitm-style): log requests/responses and rewrite them via rules.
+traffic:
+  enabled: false       # Toggle interception of client-side traffic.
+  max-entries: 500     # In-memory ring buffer size for the traffic log.
+  persist-to-disk: false # Also append captured entries to traffic.log under the logs directory.
+  rules: []            # Rewrite rules. Each rule:
+                       #   enabled: true
+                       #   name: my-rule
+                       #   phase: request        # "request" or "response"
+                       #   match-path: "^/v1/"   # regex, empty = any
+                       #   match-method: POST    # empty = any
+                       #   body-pattern: '"model":"x"'   # regex
+                       #   body-replace: '"model":"y"'
+                       #   set-headers: {X-Foo: bar}
+                       #   remove-headers: [X-Bar]
+
 # When true, enable Gemini CLI internal endpoints (/v1internal:*).
 # Default is false for safety.
 enable-gemini-cli-endpoint: false

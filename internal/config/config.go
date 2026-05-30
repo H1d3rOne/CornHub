@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/traffic"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
@@ -140,7 +141,22 @@ type Config struct {
 	// Payload defines default and override rules for provider payload parameters.
 	Payload PayloadConfig `yaml:"payload" json:"payload"`
 
+	// Traffic configures client-side request/response interception and rewriting.
+	Traffic TrafficConfig `yaml:"traffic" json:"traffic"`
+
 	legacyMigrationPending bool `yaml:"-" json:"-"`
+}
+
+// TrafficConfig configures the mitm-style client-side traffic feature.
+type TrafficConfig struct {
+	// Enabled toggles interception and logging of client-side traffic.
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// MaxEntries caps the in-memory traffic log ring buffer. Defaults to 500.
+	MaxEntries int `yaml:"max-entries" json:"max-entries"`
+	// PersistToDisk also appends captured entries to traffic.log under the logs directory.
+	PersistToDisk bool `yaml:"persist-to-disk" json:"persist-to-disk"`
+	// Rules are the rewrite rules applied to matching requests/responses.
+	Rules []traffic.Rule `yaml:"rules" json:"rules"`
 }
 
 // ClaudeHeaderDefaults configures default header values injected into Claude API requests.

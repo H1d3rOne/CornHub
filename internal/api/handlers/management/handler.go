@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/traffic"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -43,6 +44,7 @@ type Handler struct {
 	allowRemoteOverride bool
 	envSecret           string
 	logDir              string
+	traffic             *traffic.Manager
 }
 
 // NewHandler creates a new management handler instance.
@@ -119,6 +121,16 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 
 // SetLocalPassword configures the runtime-local password accepted for localhost requests.
 func (h *Handler) SetLocalPassword(password string) { h.localPassword = password }
+
+// SetTrafficManager wires the traffic manager used by the traffic endpoints.
+func (h *Handler) SetTrafficManager(mgr *traffic.Manager) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.traffic = mgr
+	h.mu.Unlock()
+}
 
 // SetLogDirectory updates the directory where main.log should be looked up.
 func (h *Handler) SetLogDirectory(dir string) {
