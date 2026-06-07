@@ -87,6 +87,29 @@ func TestManagementDarkModeAccessibilitySmoke(t *testing.T) {
 	}
 }
 
+func TestManagementI18nUISmoke(t *testing.T) {
+	html := string(ManagementHTML)
+	required := map[string]string{
+		"i18n dictionary":         "const I18N={",
+		"language storage key":    "cornhub.management.lang",
+		"language setter":         "function setLanguage(lang)",
+		"i18n applier":            "function applyI18n()",
+		"login translation":       `data-i18n="login.subtitle"`,
+		"placeholder translation": `data-i18n-placeholder="login.placeholder"`,
+		"nav translation":         `data-nav-label="settings"`,
+		"settings language card":  "function languageSettingsCard()",
+		"language selector":       `id="ui-language"`,
+		"English option":          `value="en"`,
+		"Chinese option":          `value="zh"`,
+		"settings Chinese copy":   "简体中文",
+	}
+	for name, needle := range required {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("management UI missing %s marker %q", name, needle)
+		}
+	}
+}
+
 func TestManagementSecurityTabsUISmoke(t *testing.T) {
 	html := string(ManagementHTML)
 	required := map[string]string{
