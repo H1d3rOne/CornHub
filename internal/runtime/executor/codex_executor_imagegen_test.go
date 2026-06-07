@@ -3,7 +3,7 @@ package executor
 import (
 	"testing"
 
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	"github.com/tidwall/gjson"
 )
 
@@ -103,7 +103,7 @@ func TestEnsureImageGenerationTool_GPT53CodexSparkDoesNotInjectTool(t *testing.T
 
 func TestEnsureImageGenerationTool_FreeCodexAuthDoesNotInjectTool(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.4","input":"draw a cat"}`)
-	freeAuth := &cliproxyauth.Auth{
+	freeAuth := &cornhubauth.Auth{
 		Provider:   "codex",
 		Attributes: map[string]string{"plan_type": "free"},
 	}

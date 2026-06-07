@@ -1,13 +1,13 @@
-// Package api exposes helpers for embedding CLIProxyAPI.
+// Package api exposes helpers for embedding CornHub.
 //
 // It wraps internal management handler types and helpers so external projects
 // can integrate management endpoints without importing internal packages.
 package api
 
 import (
-	internalmanagement "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
+	internalmanagement "github.com/H1d3rOne/CornHub/v7/internal/api/handlers/management"
+	"github.com/H1d3rOne/CornHub/v7/sdk/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 // Handler re-exports the management handler used by the internal HTTP API.

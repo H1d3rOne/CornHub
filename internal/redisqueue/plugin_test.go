@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	internallogging "github.com/H1d3rOne/CornHub/v7/internal/logging"
+	coreusage "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/usage"
 	"github.com/gin-gonic/gin"
-	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	coreusage "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 )
 
 func TestUsageQueuePluginPayloadIncludesStableFieldsAndSuccess(t *testing.T) {

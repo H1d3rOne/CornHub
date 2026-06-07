@@ -1,11 +1,9 @@
 package executor
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	kimiauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/kimi"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	kimiauth "github.com/H1d3rOne/CornHub/v7/internal/auth/kimi"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/runtime/executor/helps"
+	"github.com/H1d3rOne/CornHub/v7/internal/thinking"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -39,7 +37,7 @@ func NewKimiExecutor(cfg *config.Config) *KimiExecutor { return &KimiExecutor{cf
 func (e *KimiExecutor) Identifier() string { return "kimi" }
 
 // PrepareRequest injects Kimi credentials into the outgoing HTTP request.
-func (e *KimiExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
+func (e *KimiExecutor) PrepareRequest(req *http.Request, auth *cornhubauth.Auth) error {
 	if req == nil {
 		return nil
 	}
@@ -56,7 +54,7 @@ func (e *KimiExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth
 }
 
 // HttpRequest injects Kimi credentials into the request and executes it.
-func (e *KimiExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth, req *http.Request) (*http.Response, error) {
+func (e *KimiExecutor) HttpRequest(ctx context.Context, auth *cornhubauth.Auth, req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, fmt.Errorf("kimi executor: request is nil")
 	}
@@ -72,7 +70,7 @@ func (e *KimiExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth,
 }
 
 // Execute performs a non-streaming chat completion request to Kimi.
-func (e *KimiExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+func (e *KimiExecutor) Execute(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (resp cornhubexecutor.Response, err error) {
 	from := opts.SourceFormat
 	if from.String() == "claude" {
 		auth.Attributes["base_url"] = kimiauth.KimiAPIBaseURL
@@ -157,13 +155,13 @@ func (e *KimiExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 	}()
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		b, _ := io.ReadAll(httpResp.Body)
+		b, _ := helps.ReadAllUpstreamRawResponse(ctx, httpResp.Body)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
 		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
 		return resp, err
 	}
-	data, err := io.ReadAll(httpResp.Body)
+	data, err := helps.ReadAllUpstreamRawResponse(ctx, httpResp.Body)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
@@ -174,12 +172,12 @@ func (e *KimiExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 	// Note: TranslateNonStream uses req.Model (original with suffix) to preserve
 	// the original model name in the response for client compatibility.
 	out := sdktranslator.TranslateNonStream(ctx, to, from, req.Model, opts.OriginalRequest, body, data, &param)
-	resp = cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}
+	resp = cornhubexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}
 	return resp, nil
 }
 
 // ExecuteStream performs a streaming chat completion request to Kimi.
-func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (_ *cornhubexecutor.StreamResult, err error) {
 	from := opts.SourceFormat
 	if from.String() == "claude" {
 		auth.Attributes["base_url"] = kimiauth.KimiAPIBaseURL
@@ -262,7 +260,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 	}
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		b, _ := io.ReadAll(httpResp.Body)
+		b, _ := helps.ReadAllUpstreamRawResponse(ctx, httpResp.Body)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
 		if errClose := httpResp.Body.Close(); errClose != nil {
@@ -271,7 +269,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
 		return nil, err
 	}
-	out := make(chan cliproxyexecutor.StreamChunk)
+	out := make(chan cornhubexecutor.StreamChunk)
 	go func() {
 		defer close(out)
 		defer func() {
@@ -279,7 +277,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 				log.Errorf("kimi executor: close response body error: %v", errClose)
 			}
 		}()
-		scanner := bufio.NewScanner(httpResp.Body)
+		scanner := helps.NewUpstreamRawResponseScanner(ctx, httpResp.Body)
 		scanner.Buffer(nil, 1_048_576) // 1MB
 		var param any
 		for scanner.Scan() {
@@ -291,7 +289,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 			chunks := sdktranslator.TranslateStream(ctx, to, from, req.Model, opts.OriginalRequest, body, bytes.Clone(line), &param)
 			for i := range chunks {
 				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: chunks[i]}:
+				case out <- cornhubexecutor.StreamChunk{Payload: chunks[i]}:
 				case <-ctx.Done():
 					return
 				}
@@ -300,7 +298,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 		doneChunks := sdktranslator.TranslateStream(ctx, to, from, req.Model, opts.OriginalRequest, body, []byte("[DONE]"), &param)
 		for i := range doneChunks {
 			select {
-			case out <- cliproxyexecutor.StreamChunk{Payload: doneChunks[i]}:
+			case out <- cornhubexecutor.StreamChunk{Payload: doneChunks[i]}:
 			case <-ctx.Done():
 				return
 			}
@@ -309,16 +307,16 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 			reporter.PublishFailure(ctx, errScan)
 			select {
-			case out <- cliproxyexecutor.StreamChunk{Err: errScan}:
+			case out <- cornhubexecutor.StreamChunk{Err: errScan}:
 			case <-ctx.Done():
 			}
 		}
 	}()
-	return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
+	return &cornhubexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
 }
 
 // CountTokens estimates token count for Kimi requests.
-func (e *KimiExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+func (e *KimiExecutor) CountTokens(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (cornhubexecutor.Response, error) {
 	auth.Attributes["base_url"] = kimiauth.KimiAPIBaseURL
 	return e.ClaudeExecutor.CountTokens(ctx, auth, req, opts)
 }
@@ -567,7 +565,7 @@ func fallbackAssistantReasoning(msg gjson.Result, hasLatest bool, latest string)
 }
 
 // Refresh refreshes the Kimi token using the refresh token.
-func (e *KimiExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
+func (e *KimiExecutor) Refresh(ctx context.Context, auth *cornhubauth.Auth) (*cornhubauth.Auth, error) {
 	log.Debugf("kimi executor: refresh called")
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err
@@ -628,7 +626,7 @@ func applyKimiHeaders(r *http.Request, token string, stream bool) {
 	r.Header.Set("Accept", "application/json")
 }
 
-func resolveKimiDeviceIDFromAuth(auth *cliproxyauth.Auth) string {
+func resolveKimiDeviceIDFromAuth(auth *cornhubauth.Auth) string {
 	if auth == nil || auth.Metadata == nil {
 		return ""
 	}
@@ -646,7 +644,7 @@ func resolveKimiDeviceIDFromAuth(auth *cliproxyauth.Auth) string {
 	return strings.TrimSpace(deviceID)
 }
 
-func resolveKimiDeviceIDFromStorage(auth *cliproxyauth.Auth) string {
+func resolveKimiDeviceIDFromStorage(auth *cornhubauth.Auth) string {
 	if auth == nil {
 		return ""
 	}
@@ -659,7 +657,7 @@ func resolveKimiDeviceIDFromStorage(auth *cliproxyauth.Auth) string {
 	return strings.TrimSpace(storage.DeviceID)
 }
 
-func resolveKimiDeviceID(auth *cliproxyauth.Auth) string {
+func resolveKimiDeviceID(auth *cornhubauth.Auth) string {
 	deviceID := resolveKimiDeviceIDFromAuth(auth)
 	if deviceID != "" {
 		return deviceID
@@ -667,7 +665,7 @@ func resolveKimiDeviceID(auth *cliproxyauth.Auth) string {
 	return resolveKimiDeviceIDFromStorage(auth)
 }
 
-func applyKimiHeadersWithAuth(r *http.Request, token string, stream bool, auth *cliproxyauth.Auth) {
+func applyKimiHeadersWithAuth(r *http.Request, token string, stream bool, auth *cornhubauth.Auth) {
 	applyKimiHeaders(r, token, stream)
 
 	if deviceID := resolveKimiDeviceID(auth); deviceID != "" {
@@ -693,7 +691,7 @@ func getKimiDeviceModel() string {
 func getKimiDeviceID() string {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return "cli-proxy-api-device"
+		return "cornhub-device"
 	}
 	// Check kimi-cli's device_id location first (platform-specific)
 	var kimiShareDir string
@@ -713,11 +711,11 @@ func getKimiDeviceID() string {
 	if data, err := os.ReadFile(deviceIDPath); err == nil {
 		return strings.TrimSpace(string(data))
 	}
-	return "cli-proxy-api-device"
+	return "cornhub-device"
 }
 
 // kimiCreds extracts the access token from auth.
-func kimiCreds(a *cliproxyauth.Auth) (token string) {
+func kimiCreds(a *cornhubauth.Auth) (token string) {
 	if a == nil {
 		return ""
 	}

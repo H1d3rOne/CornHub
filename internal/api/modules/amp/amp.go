@@ -8,10 +8,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/api/modules"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	sdkaccess "github.com/H1d3rOne/CornHub/v7/sdk/access"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/modules"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -147,7 +147,7 @@ func (m *AmpModule) Register(ctx modules.Context) error {
 			return
 		}
 
-		if err := m.enableUpstreamProxy(upstreamURL, &settings); err != nil {
+		if err := m.enableUpstreamProxy(upstreamURL, &settings, ctx.Config); err != nil {
 			regErr = fmt.Errorf("failed to create amp proxy: %w", err)
 			return
 		}
@@ -196,7 +196,7 @@ func (m *AmpModule) OnConfigUpdated(cfg *config.Config) error {
 	}
 
 	if !m.enabled && newUpstreamURL != "" {
-		if err := m.enableUpstreamProxy(newUpstreamURL, &newSettings); err != nil {
+		if err := m.enableUpstreamProxy(newUpstreamURL, &newSettings, cfg); err != nil {
 			log.Errorf("amp config: failed to enable upstream proxy for %s: %v", newUpstreamURL, err)
 		}
 	}
@@ -218,9 +218,16 @@ func (m *AmpModule) OnConfigUpdated(cfg *config.Config) error {
 			m.enabled = false
 		} else if oldUpstreamURL != "" && newUpstreamURL != oldUpstreamURL && newUpstreamURL != "" {
 			// Recreate proxy with new URL
-			proxy, err := createReverseProxy(newUpstreamURL, m.secretSource)
+			proxy, err := createReverseProxyWithConfig(newUpstreamURL, m.secretSource, cfg)
 			if err != nil {
 				log.Errorf("amp config: failed to create proxy for new upstream URL %s: %v", newUpstreamURL, err)
+			} else {
+				m.setProxy(proxy)
+			}
+		} else if newUpstreamURL != "" {
+			proxy, err := createReverseProxyWithConfig(newUpstreamURL, m.secretSource, cfg)
+			if err != nil {
+				log.Errorf("amp config: failed to refresh proxy egress policy for upstream URL %s: %v", newUpstreamURL, err)
 			} else {
 				m.setProxy(proxy)
 			}
@@ -257,7 +264,7 @@ func (m *AmpModule) OnConfigUpdated(cfg *config.Config) error {
 	return nil
 }
 
-func (m *AmpModule) enableUpstreamProxy(upstreamURL string, settings *config.AmpCode) error {
+func (m *AmpModule) enableUpstreamProxy(upstreamURL string, settings *config.AmpCode, cfg *config.Config) error {
 	if m.secretSource == nil {
 		// Create MultiSourceSecret as the default source, then wrap with MappedSecretSource
 		defaultSource := NewMultiSourceSecret(settings.UpstreamAPIKey, 0 /* default 5min */)
@@ -277,7 +284,7 @@ func (m *AmpModule) enableUpstreamProxy(upstreamURL string, settings *config.Amp
 		m.secretSource = mappedSource
 	}
 
-	proxy, err := createReverseProxy(upstreamURL, m.secretSource)
+	proxy, err := createReverseProxyWithConfig(upstreamURL, m.secretSource, cfg)
 	if err != nil {
 		return err
 	}

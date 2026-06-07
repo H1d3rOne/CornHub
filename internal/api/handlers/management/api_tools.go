@@ -1,20 +1,35 @@
 package management
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	securityaudit "github.com/H1d3rOne/CornHub/v7/internal/security/audit"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/contract"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/identity"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
 )
 
-const defaultAPICallTimeout = 60 * time.Second
+const (
+	defaultAPICallTimeout          = 60 * time.Second
+	defaultAPICallMaxResponseBytes = 1 << 20
+	apiCallModeMonitor             = "monitor"
+	apiCallModeDisabled            = "disabled"
+	apiCallModeScoped              = "scoped"
+	securityModeEnforce            = "enforce"
+)
 
 type apiCallRequest struct {
 	AuthIndexSnake  *string           `json:"auth_index"`
@@ -58,7 +73,7 @@ type apiCallResponse struct {
 //     2) attributes.api_key
 //     3) metadata.token / metadata.id_token / metadata.cookie
 //     Example: {"Authorization":"Bearer $TOKEN$"}.
-//     Note: if you need to override the HTTP Host header, set header["Host"].
+//     Host header overrides are rejected in security scoped/enforce mode.
 //   - data (optional): Raw request body as string (useful for POST/PUT/PATCH).
 //
 // Proxy selection (highest priority first):
@@ -81,7 +96,7 @@ type apiCallResponse struct {
 //	curl -sS -X POST "http://127.0.0.1:8317/v0/management/api-call" \
 //	  -H "Authorization: Bearer 831227" \
 //	  -H "Content-Type: application/json" \
-//	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.example.com/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"cliproxyapi"},"data":"{}"}'
+//	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.example.com/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"cornhubapi"},"data":"{}"}'
 func (h *Handler) APICall(c *gin.Context) {
 	var body apiCallRequest
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
@@ -109,12 +124,29 @@ func (h *Handler) APICall(c *gin.Context) {
 	authIndex := firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal)
 	auth := h.authByIndex(authIndex)
 
-	reqHeaders := body.Header
-	if reqHeaders == nil {
-		reqHeaders = map[string]string{}
+	reqHeaders := make(map[string]string, len(body.Header))
+	for key, value := range body.Header {
+		reqHeaders[key] = value
 	}
 
 	var hostOverride string
+	var tokenSubstitutionUsed bool
+	for key, value := range reqHeaders {
+		if strings.EqualFold(key, "host") {
+			hostOverride = strings.TrimSpace(value)
+		}
+		if strings.Contains(value, "$TOKEN$") {
+			tokenSubstitutionUsed = true
+		}
+	}
+
+	securityCheck := h.evaluateAPICallSecurity(c.Request.Context(), urlStr, parsedURL, method, hostOverride, tokenSubstitutionUsed, auth)
+	if !securityCheck.Allowed {
+		h.publishAPICallAudit(c, securityCheck, method, 0, 0, contract.AuditOutcomeDenied)
+		c.JSON(securityCheck.StatusCode, gin.H{"error": securityCheck.Error})
+		return
+	}
+
 	var token string
 	var tokenResolved bool
 	for key, value := range reqHeaders {
@@ -126,7 +158,14 @@ func (h *Handler) APICall(c *gin.Context) {
 			tokenResolved = true
 		}
 		if auth != nil && token == "" {
+			h.publishAPICallAudit(c, securityCheck, method, 0, 0, contract.AuditOutcomeFailure)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth token not found"})
+			return
+		}
+		if tokenSubstitutionUsed && token == "" && h.apiCallSecurityMode() == apiCallModeScoped {
+			securityCheck = h.deniedAPICallSecurityCheck(urlStr, method, "token_destination_unbound", "token substitution target is not bound to the credential destination", auth)
+			h.publishAPICallAudit(c, securityCheck, method, 0, 0, contract.AuditOutcomeDenied)
+			c.JSON(http.StatusForbidden, gin.H{"error": "token destination is not bound"})
 			return
 		}
 		if token == "" {
@@ -158,12 +197,26 @@ func (h *Handler) APICall(c *gin.Context) {
 	}
 
 	httpClient := &http.Client{
-		Timeout: defaultAPICallTimeout,
+		Timeout:   defaultAPICallTimeout,
+		Transport: h.apiCallTransport(auth),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			redirectCheck := h.evaluateAPICallSecurity(req.Context(), req.URL.String(), req.URL, method, hostOverride, tokenSubstitutionUsed, auth)
+			if !redirectCheck.Allowed {
+				h.publishAPICallAudit(c, redirectCheck, method, 0, 0, contract.AuditOutcomeDenied)
+				return egress.DeniedError{Decision: redirectCheck.Decision, Target: redirectCheck.Target}
+			}
+			return nil
+		},
 	}
-	httpClient.Transport = h.apiCallTransport(auth)
 
 	resp, errDo := httpClient.Do(req)
 	if errDo != nil {
+		var denied egress.DeniedError
+		if errors.As(errDo, &denied) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "egress denied"})
+			return
+		}
+		h.publishAPICallAudit(c, securityCheck, method, 0, 0, contract.AuditOutcomeFailure)
 		log.WithError(errDo).Debug("management APICall request failed")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "request failed"})
 		return
@@ -174,17 +227,357 @@ func (h *Handler) APICall(c *gin.Context) {
 		}
 	}()
 
-	respBody, errReadAll := io.ReadAll(resp.Body)
+	maxResponseBytes := h.apiCallMaxResponseBytes()
+	respBody, errReadAll := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if errReadAll != nil {
+		h.publishAPICallAudit(c, securityCheck, method, resp.StatusCode, 0, contract.AuditOutcomeFailure)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to read response"})
 		return
 	}
+	if int64(len(respBody)) > maxResponseBytes {
+		h.publishAPICallAudit(c, securityCheck, method, resp.StatusCode, int64(len(respBody)), contract.AuditOutcomeFailure)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "response too large"})
+		return
+	}
+	h.publishAPICallAudit(c, securityCheck, method, resp.StatusCode, int64(len(respBody)), contract.AuditOutcomeSuccess)
 
 	c.JSON(http.StatusOK, apiCallResponse{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header,
 		Body:       string(respBody),
 	})
+}
+
+func (h *Handler) apiCallSecurityMode() string {
+	if h == nil || h.cfg == nil {
+		return apiCallModeMonitor
+	}
+	mode := strings.ToLower(strings.TrimSpace(h.cfg.Security.Mode))
+	apiCallMode := strings.ToLower(strings.TrimSpace(h.cfg.Security.Management.APICallMode))
+	if mode != securityModeEnforce {
+		if apiCallMode == apiCallModeDisabled || apiCallMode == apiCallModeScoped {
+			return apiCallMode
+		}
+		return apiCallModeMonitor
+	}
+	if apiCallMode == "" {
+		return apiCallModeDisabled
+	}
+	switch apiCallMode {
+	case apiCallModeMonitor, apiCallModeDisabled, apiCallModeScoped:
+		return apiCallMode
+	default:
+		return apiCallModeDisabled
+	}
+}
+
+func (h *Handler) apiCallMaxResponseBytes() int64 {
+	if h == nil || h.cfg == nil || h.cfg.Security.Management.APICallMaxResponseBytes <= 0 {
+		return defaultAPICallMaxResponseBytes
+	}
+	return h.cfg.Security.Management.APICallMaxResponseBytes
+}
+
+type apiCallSecurityCheck struct {
+	Allowed    bool
+	StatusCode int
+	Error      string
+	Target     contract.EgressTarget
+	Decision   contract.PolicyDecision
+}
+
+func (h *Handler) evaluateAPICallSecurity(ctx context.Context, rawURL string, parsedURL *url.URL, method, hostOverride string, tokenSubstitutionUsed bool, auth *coreauth.Auth) apiCallSecurityCheck {
+	mode := h.apiCallSecurityMode()
+	if mode == apiCallModeDisabled {
+		return h.deniedAPICallSecurityCheck(rawURL, method, "api_call_disabled", "management api-call is disabled by security policy", auth)
+	}
+	if mode != apiCallModeScoped {
+		return h.allowedAPICallSecurityCheck(rawURL, method, auth, contract.DecisionActionMonitor, contract.EnforcementModeMonitor)
+	}
+	if !apiCallAllowedMethod(method) {
+		return h.deniedAPICallSecurityCheck(rawURL, method, "method_not_allowed", "management api-call method is not allowed", auth)
+	}
+	if parsedURL == nil {
+		var err error
+		parsedURL, err = url.Parse(rawURL)
+		if err != nil {
+			return h.deniedAPICallSecurityCheck(rawURL, method, "invalid_url", "management api-call target URL is invalid", auth)
+		}
+	}
+	if !strings.EqualFold(parsedURL.Scheme, "https") {
+		return h.deniedAPICallSecurityCheck(rawURL, method, "deny_dangerous_scheme", "management api-call requires https", auth)
+	}
+	allowedHosts := h.apiCallAllowedHosts(auth)
+	tokenDestinationBound := !tokenSubstitutionUsed || hostInAllowedHosts(parsedURL.Hostname(), h.authBoundHosts(auth))
+	options := egress.EvalOptions{
+		Mode:                  egress.ModeEnforce,
+		TargetKind:            egress.TargetKindManagementAPICall,
+		ProviderID:            authProvider(auth),
+		CredentialID:          authCredentialID(auth),
+		AllowedHosts:          allowedHosts,
+		AllowedSchemes:        []string{"https"},
+		DenyPrivateNetwork:    true,
+		DenyMetadata:          true,
+		DenyUnregistered:      true,
+		HostHeader:            hostOverride,
+		TokenSubstitutionUsed: tokenSubstitutionUsed,
+		TokenDestinationBound: tokenDestinationBound,
+	}
+	options = egress.WithResolvedHostIPs(ctx, parsedURL.Hostname(), options)
+	target, decision, err := egress.Evaluate(rawURL, options)
+	if err != nil {
+		return h.deniedAPICallSecurityCheck(rawURL, method, "egress_evaluate_failed", "management api-call egress evaluation failed", auth)
+	}
+	if decision.IsDeny() && decision.Enforced() {
+		return apiCallSecurityCheck{Allowed: false, StatusCode: http.StatusForbidden, Error: decision.Reason, Target: target, Decision: decision}
+	}
+	return apiCallSecurityCheck{Allowed: true, StatusCode: http.StatusOK, Target: target, Decision: decision}
+}
+
+func (h *Handler) allowedAPICallSecurityCheck(rawURL, method string, auth *coreauth.Auth, action contract.DecisionAction, mode contract.EnforcementMode) apiCallSecurityCheck {
+	target := egress.NormalizeTarget(rawURL, egress.EvalOptions{TargetKind: egress.TargetKindManagementAPICall, ProviderID: authProvider(auth), CredentialID: authCredentialID(auth)})
+	decision := contract.PolicyDecision{
+		SchemaVersion: egress.DefaultDecisionSchemaVersion,
+		DecisionID:    "api-call-" + redact.Fingerprint(rawURL+"|"+method+"|allow"),
+		Stage:         contract.PEPStageManagement,
+		PEPLayer:      contract.PEPStageManagement,
+		Action:        action,
+		Mode:          mode,
+		Allowed:       true,
+		Severity:      "info",
+		Reason:        "management api-call permitted",
+		EvaluatedAt:   time.Now().UTC(),
+	}
+	target.DecisionID = decision.DecisionID
+	return apiCallSecurityCheck{Allowed: true, StatusCode: http.StatusOK, Target: target, Decision: decision}
+}
+
+func (h *Handler) deniedAPICallSecurityCheck(rawURL, method, reasonCode, reason string, auth *coreauth.Auth) apiCallSecurityCheck {
+	target := egress.NormalizeTarget(rawURL, egress.EvalOptions{TargetKind: egress.TargetKindManagementAPICall, ProviderID: authProvider(auth), CredentialID: authCredentialID(auth)})
+	target.DenyReason = reasonCode
+	decision := contract.PolicyDecision{
+		SchemaVersion: egress.DefaultDecisionSchemaVersion,
+		DecisionID:    "api-call-" + redact.Fingerprint(rawURL+"|"+method+"|"+reasonCode),
+		Stage:         contract.PEPStageManagement,
+		PEPLayer:      contract.PEPStageManagement,
+		Action:        contract.DecisionActionDeny,
+		Mode:          contract.EnforcementModeEnforce,
+		Allowed:       false,
+		Severity:      "high",
+		Reason:        reason,
+		ReasonCodes:   []string{reasonCode},
+		EvaluatedAt:   time.Now().UTC(),
+	}
+	target.DecisionID = decision.DecisionID
+	return apiCallSecurityCheck{Allowed: false, StatusCode: http.StatusForbidden, Error: reason, Target: target, Decision: decision}
+}
+
+func (h *Handler) publishAPICallAudit(c *gin.Context, check apiCallSecurityCheck, method string, upstreamStatus int, responseSize int64, outcome contract.AuditOutcome) {
+	if check.Decision.DecisionID == "" {
+		return
+	}
+	gatewayContext, _ := identity.GatewayContextFromContext(c.Request.Context())
+	envelope := gatewayContext.Envelope
+	now := time.Now().UTC()
+	severity := "info"
+	eventType := "management_operation"
+	operation := "api_call.invoke"
+	if !check.Allowed || outcome == contract.AuditOutcomeDenied {
+		severity = "warning"
+		eventType = "egress_denied"
+		operation = "egress.evaluate"
+	}
+	metadata := contract.SecurityMetadata{
+		"method":        method,
+		"api_call_mode": h.apiCallSecurityMode(),
+	}
+	if upstreamStatus > 0 {
+		metadata["upstream_status"] = fmt.Sprintf("%d", upstreamStatus)
+	}
+	if responseSize > 0 {
+		metadata["response_size"] = fmt.Sprintf("%d", responseSize)
+	}
+	event := contract.AuditEvent{
+		SchemaVersion:      "security.audit.v1",
+		AuditSchemaVersion: "security.audit.v1",
+		EventID:            "api-call-" + redact.Fingerprint(check.Decision.DecisionID+fmt.Sprintf("|%d", now.UnixNano())),
+		EventType:          eventType,
+		RequestID:          envelope.RequestID,
+		TraceID:            envelope.TraceID,
+		Timestamp:          now,
+		EventTime:          now,
+		Severity:           severity,
+		Outcome:            outcome,
+		FinalOutcome:       string(outcome),
+		Context:            &envelope,
+		Decision:           &check.Decision,
+		EgressTarget:       &check.Target,
+		RedactionStatus:    "redacted",
+		RawAvailable:       false,
+		Resource:           "management/api-call",
+		Operation:          operation,
+		Metadata:           metadata,
+	}
+	securityaudit.Default.Publish(event)
+}
+
+func apiCallAllowedMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead, http.MethodPost:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) apiCallAllowedHosts(auth *coreauth.Auth) []string {
+	hosts := append([]string{}, h.authBoundHosts(auth)...)
+	if h != nil && h.cfg != nil {
+		hosts = append(hosts, h.cfg.Security.Egress.AllowedHosts...)
+	}
+	return uniqueStrings(hosts)
+}
+
+func (h *Handler) authBoundHosts(auth *coreauth.Auth) []string {
+	if auth == nil {
+		return nil
+	}
+	var hosts []string
+	if auth.Attributes != nil {
+		hosts = appendHostFromURL(hosts, auth.Attributes["base_url"])
+	}
+	if baseURL := baseURLFromAPIKeyConfig(h.cfg, auth); baseURL != "" {
+		hosts = appendHostFromURL(hosts, baseURL)
+	}
+	return uniqueStrings(hosts)
+}
+
+func hostInAllowedHosts(host string, allowedHosts []string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	for _, allowedHost := range allowedHosts {
+		if host == strings.ToLower(strings.TrimSpace(allowedHost)) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendHostFromURL(hosts []string, rawURL string) []string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return hosts
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return hosts
+	}
+	if host := parsed.Hostname(); host != "" {
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+func authProvider(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	return strings.TrimSpace(auth.Provider)
+}
+
+func authCredentialID(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	auth.EnsureIndex()
+	return strings.TrimSpace(auth.Index)
+}
+
+func baseURLFromAPIKeyConfig(cfg *config.Config, auth *coreauth.Auth) string {
+	if cfg == nil || auth == nil {
+		return ""
+	}
+	authKind, authAccount := auth.AccountInfo()
+	if !strings.EqualFold(strings.TrimSpace(authKind), "api_key") {
+		return ""
+	}
+	attrs := auth.Attributes
+	compatName := ""
+	providerKey := ""
+	if len(attrs) > 0 {
+		compatName = strings.TrimSpace(attrs["compat_name"])
+		providerKey = strings.TrimSpace(attrs["provider_key"])
+	}
+	if compatName != "" || strings.EqualFold(strings.TrimSpace(auth.Provider), "openai-compatibility") {
+		return resolveOpenAICompatAPIKeyBaseURL(cfg, strings.TrimSpace(authAccount), providerKey, compatName, auth.Provider)
+	}
+	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
+	case "gemini":
+		if entry := resolveAPIKeyConfig(cfg.GeminiKey, auth); entry != nil {
+			return strings.TrimSpace((*entry).GetBaseURL())
+		}
+	case "claude":
+		if entry := resolveAPIKeyConfig(cfg.ClaudeKey, auth); entry != nil {
+			return strings.TrimSpace((*entry).GetBaseURL())
+		}
+	case "codex":
+		if entry := resolveAPIKeyConfig(cfg.CodexKey, auth); entry != nil {
+			return strings.TrimSpace((*entry).GetBaseURL())
+		}
+	}
+	return ""
+}
+
+func resolveOpenAICompatAPIKeyBaseURL(cfg *config.Config, apiKey, providerKey, compatName, provider string) string {
+	apiKey = strings.TrimSpace(apiKey)
+	if cfg == nil || apiKey == "" {
+		return ""
+	}
+	candidates := make([]string, 0, 3)
+	if v := strings.TrimSpace(compatName); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(providerKey); v != "" {
+		candidates = append(candidates, v)
+	}
+	if v := strings.TrimSpace(provider); v != "" {
+		candidates = append(candidates, v)
+	}
+	for i := range cfg.OpenAICompatibility {
+		compat := &cfg.OpenAICompatibility[i]
+		if compat.Disabled {
+			continue
+		}
+		for _, candidate := range candidates {
+			if candidate != "" && strings.EqualFold(strings.TrimSpace(candidate), compat.Name) {
+				for j := range compat.APIKeyEntries {
+					entry := &compat.APIKeyEntries[j]
+					if strings.EqualFold(strings.TrimSpace(entry.APIKey), apiKey) {
+						return strings.TrimSpace(compat.BaseURL)
+					}
+				}
+				return ""
+			}
+		}
+	}
+	return ""
 }
 
 func firstNonEmptyString(values ...*string) string {

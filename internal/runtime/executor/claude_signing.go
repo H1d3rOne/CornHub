@@ -5,9 +5,9 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	xxHash64 "github.com/pierrec/xxHash/xxHash64"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -40,7 +40,7 @@ func signAnthropicMessagesBody(body []byte) []byte {
 	return signedBody
 }
 
-func resolveClaudeKeyConfig(cfg *config.Config, auth *cliproxyauth.Auth) *config.ClaudeKey {
+func resolveClaudeKeyConfig(cfg *config.Config, auth *cornhubauth.Auth) *config.ClaudeKey {
 	if cfg == nil || auth == nil {
 		return nil
 	}
@@ -67,7 +67,7 @@ func resolveClaudeKeyConfig(cfg *config.Config, auth *cliproxyauth.Auth) *config
 }
 
 // resolveClaudeKeyCloakConfig finds the matching ClaudeKey config and returns its CloakConfig.
-func resolveClaudeKeyCloakConfig(cfg *config.Config, auth *cliproxyauth.Auth) *config.CloakConfig {
+func resolveClaudeKeyCloakConfig(cfg *config.Config, auth *cornhubauth.Auth) *config.CloakConfig {
 	entry := resolveClaudeKeyConfig(cfg, auth)
 	if entry == nil {
 		return nil
@@ -75,7 +75,7 @@ func resolveClaudeKeyCloakConfig(cfg *config.Config, auth *cliproxyauth.Auth) *c
 	return entry.Cloak
 }
 
-func experimentalCCHSigningEnabled(cfg *config.Config, auth *cliproxyauth.Auth) bool {
+func experimentalCCHSigningEnabled(cfg *config.Config, auth *cornhubauth.Auth) bool {
 	entry := resolveClaudeKeyConfig(cfg, auth)
 	return entry != nil && entry.ExperimentalCCHSigning
 }

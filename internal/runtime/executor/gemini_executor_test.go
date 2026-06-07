@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
 
@@ -72,16 +72,16 @@ func TestGeminiExecutorExecuteCapsMaxOutputTokensBeforeUpstream(t *testing.T) {
 	defer server.Close()
 
 	exec := NewGeminiExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "test-key",
 		"base_url": server.URL,
 	}}
-	req := cliproxyexecutor.Request{
+	req := cornhubexecutor.Request{
 		Model:   "gemini-3.1-pro-preview",
 		Payload: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":500000}}`),
 	}
 
-	if _, err := exec.Execute(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini}); err != nil {
+	if _, err := exec.Execute(context.Background(), auth, req, cornhubexecutor.Options{SourceFormat: sdktranslator.FormatGemini}); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
 	if upstreamMaxOutputTokens != 65536 {

@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/diff"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/H1d3rOne/CornHub/v7/internal/watcher/diff"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 // ConfigSynthesizer generates Auth entries from configuration API keys.

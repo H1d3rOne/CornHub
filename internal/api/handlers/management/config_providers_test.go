@@ -1,18 +1,18 @@
 package management
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 func TestPutProvidersSanitizesEntries(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	h := &Handler{
 		cfg:            &config.Config{},
@@ -66,7 +66,6 @@ func TestPutProvidersSanitizesEntries(t *testing.T) {
 
 func TestPatchProvidersUpdatesEntry(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	h := &Handler{
 		cfg: &config.Config{
@@ -121,7 +120,6 @@ func TestPatchProvidersUpdatesEntry(t *testing.T) {
 
 func TestGetProvidersIncludesDisableCooling(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	h := &Handler{
 		cfg: &config.Config{
@@ -151,9 +149,115 @@ func TestGetProvidersIncludesDisableCooling(t *testing.T) {
 	}
 }
 
+func TestGetProvidersRedactsCredentials(t *testing.T) {
+	t.Parallel()
+
+	h := &Handler{
+		cfg: &config.Config{
+			Providers: []config.Provider{
+				{
+					Name:     "openrouter",
+					Type:     config.ProviderProtocolOpenAICompatible,
+					BaseURL:  "https://openrouter.ai/api/v1?api_key=query-secret",
+					APIKey:   "provider-secret",
+					ProxyURL: "http://user:proxy-secret@proxy.example.test:8080",
+					Headers:  map[string]string{"Authorization": "Bearer header-secret"},
+					APIKeyEntries: []config.ProviderAPIKey{
+						{APIKey: "entry-secret", ProxyURL: "http://user:entry-proxy-secret@proxy.example.test:8080"},
+					},
+				},
+			},
+		},
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/providers", nil)
+
+	h.GetProviders(c)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	bodyText := rec.Body.String()
+	for _, leaked := range []string{"provider-secret", "entry-secret", "query-secret", "proxy-secret", "entry-proxy-secret", "header-secret"} {
+		if strings.Contains(bodyText, leaked) {
+			t.Fatalf("providers response leaked %q: %s", leaked, bodyText)
+		}
+	}
+	var payload struct {
+		Providers []providerWithAuthIndex `json:"providers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(payload.Providers) != 1 {
+		t.Fatalf("providers len = %d, want 1", len(payload.Providers))
+	}
+	entry := payload.Providers[0]
+	if entry.APIKey != "[REDACTED]" || entry.APIKeyFingerprint != secretFingerprint("provider-secret") {
+		t.Fatalf("top-level key redaction mismatch: %+v", entry)
+	}
+	if len(entry.APIKeyEntries) != 1 || entry.APIKeyEntries[0].APIKey != "[REDACTED]" || entry.APIKeyEntries[0].APIKeyFingerprint != secretFingerprint("entry-secret") {
+		t.Fatalf("api-key-entries redaction mismatch: %+v", entry.APIKeyEntries)
+	}
+}
+
+func TestPutProvidersPreservesRedactedExistingSecrets(t *testing.T) {
+	t.Parallel()
+
+	h := &Handler{
+		cfg: &config.Config{
+			Providers: []config.Provider{
+				{
+					Name:    "openrouter",
+					Type:    config.ProviderProtocolOpenAICompatible,
+					BaseURL: "https://openrouter.ai/api/v1",
+					APIKey:  "provider-secret",
+					APIKeyEntries: []config.ProviderAPIKey{
+						{APIKey: "entry-secret", ProxyURL: "direct"},
+					},
+					Models: []config.ProviderModel{{Name: "upstream", Alias: "client"}},
+				},
+			},
+		},
+		configFilePath: writeTestConfigFile(t),
+	}
+
+	body := `[
+		{
+			"name":"openrouter",
+			"type":"openai-compatible",
+			"base-url":"https://openrouter.ai/api/v1",
+			"api-key":"[REDACTED]",
+			"api-key-entries":[{"api-key":"[REDACTED]","proxy-url":"direct"}],
+			"models":[{"name":"upstream","alias":"client"}]
+		}
+	]`
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/providers", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	h.PutProviders(c)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if len(h.cfg.Providers) != 1 {
+		t.Fatalf("providers len = %d, want 1", len(h.cfg.Providers))
+	}
+	entry := h.cfg.Providers[0]
+	if entry.APIKey != "provider-secret" {
+		t.Fatalf("api-key = %q, want preserved top-level secret", entry.APIKey)
+	}
+	if len(entry.APIKeyEntries) != 1 || entry.APIKeyEntries[0].APIKey != "entry-secret" {
+		t.Fatalf("api-key-entries = %#v, want preserved entry secret", entry.APIKeyEntries)
+	}
+}
+
 func TestDeleteProvidersDeletesByName(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	h := &Handler{
 		cfg: &config.Config{

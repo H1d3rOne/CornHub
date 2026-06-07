@@ -1,4 +1,4 @@
-// Package api provides the HTTP API server implementation for the CLI Proxy API.
+// Package api provides the HTTP API server implementation for the CornHub.
 // It includes the main server struct, routing setup, middleware for CORS and authentication,
 // and integration with various AI API handlers (OpenAI, Claude, Gemini).
 // The server supports hot-reloading of clients and configuration.
@@ -22,26 +22,34 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/access"
+	managementHandlers "github.com/H1d3rOne/CornHub/v7/internal/api/handlers/management"
+	"github.com/H1d3rOne/CornHub/v7/internal/api/middleware"
+	"github.com/H1d3rOne/CornHub/v7/internal/api/modules"
+	ampmodule "github.com/H1d3rOne/CornHub/v7/internal/api/modules/amp"
+	"github.com/H1d3rOne/CornHub/v7/internal/cache"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/home"
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/managementasset"
+	"github.com/H1d3rOne/CornHub/v7/internal/redisqueue"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/audit"
+	securitycontainment "github.com/H1d3rOne/CornHub/v7/internal/security/containment"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/contract"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/identity"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	sdkaccess "github.com/H1d3rOne/CornHub/v7/sdk/access"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/claude"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/gemini"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/openai"
+	"github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	staticassets "github.com/H1d3rOne/CornHub/v7/static"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/access"
-	managementHandlers "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/middleware"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/modules"
-	ampmodule "github.com/router-for-me/CLIProxyAPI/v7/internal/api/modules/amp"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/cache"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/traffic"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/claude"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/gemini"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/openai"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/http2"
 	"gopkg.in/yaml.v3"
@@ -256,7 +264,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Create server instance
 	s := &Server{
 		engine:              engine,
-		handlers:            handlers.NewBaseAPIHandlers(&cfg.SDKConfig, authManager),
+		handlers:            handlers.NewBaseAPIHandlersWithConfig(cfg, authManager),
 		cfg:                 cfg,
 		accessManager:       accessManager,
 		requestLogger:       requestLogger,
@@ -267,6 +275,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		wsRoutes:            make(map[string]struct{}),
 		traffic:             trafficManager,
 	}
+	s.handlers.TrafficManager = trafficManager
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	// Save initial YAML snapshot
 	s.oldConfigYaml, _ = yaml.Marshal(cfg)
@@ -275,20 +284,26 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		authManager.SetRetryConfig(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)
 	}
 	managementasset.SetCurrentConfig(cfg)
+	auth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 	applySignatureCacheConfig(nil, cfg)
 	// Initialize management handler
 	s.mgmt = managementHandlers.NewHandler(cfg, configFilePath, authManager)
+	s.mgmt.SetAccessManager(accessManager)
 	if optionState.localPassword != "" {
 		s.mgmt.SetLocalPassword(optionState.localPassword)
 	}
 	logDir := logging.ResolveLogDirectory(cfg)
 	s.mgmt.SetLogDirectory(logDir)
 	s.traffic.SetConfig(traffic.Config{
-		Enabled:       cfg.Traffic.Enabled,
-		MaxEntries:    cfg.Traffic.MaxEntries,
-		PersistToDisk: cfg.Traffic.PersistToDisk,
-		Rules:         cfg.Traffic.Rules,
+		Enabled:           cfg.Traffic.Enabled,
+		MaxEntries:        cfg.Traffic.MaxEntries,
+		PersistToDisk:     cfg.Traffic.PersistToDisk,
+		Rules:             cfg.Traffic.Rules,
+		SecurityMode:      cfg.Security.Mode,
+		RelayVerification: relayVerificationConfig(cfg),
+		ShadowReplay:      shadowReplayConfig(cfg),
 	}, logDir)
+	s.traffic.SetDetection(cfg.Traffic.Detection.Enabled, cfg.Traffic.Detection.Rules)
 	s.mgmt.SetTrafficManager(s.traffic)
 	s.localPassword = optionState.localPassword
 
@@ -300,12 +315,13 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	s.setupRoutes()
 
 	// Register Amp module using V2 interface with Context
-	s.ampModule = ampmodule.NewLegacy(accessManager, AuthMiddleware(accessManager))
+	authMiddleware := s.authMiddleware()
+	s.ampModule = ampmodule.NewLegacy(accessManager, authMiddleware)
 	ctx := modules.Context{
 		Engine:         engine,
 		BaseHandler:    s.handlers,
 		Config:         cfg,
-		AuthMiddleware: AuthMiddleware(accessManager),
+		AuthMiddleware: authMiddleware,
 	}
 	if err := modules.RegisterModule(ctx, s.ampModule); err != nil {
 		log.Errorf("Failed to register Amp module: %v", err)
@@ -375,6 +391,11 @@ func (s *Server) setupRoutes() {
 	s.engine.HEAD("/healthz", healthzHandler)
 
 	s.engine.GET("/management.html", s.serveManagementControlPanel)
+	s.engine.GET("/management", s.serveManagementControlPanel)
+	s.engine.GET("/management/", s.serveManagementControlPanel)
+	s.engine.GET("/admin", s.serveManagementControlPanel)
+	s.engine.GET("/dashboard", s.serveManagementControlPanel)
+	s.engine.GET("/ui", s.serveManagementControlPanel)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	geminiCLIHandlers := gemini.NewGeminiCLIAPIHandler(s.handlers)
@@ -382,8 +403,10 @@ func (s *Server) setupRoutes() {
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
 
 	// OpenAI compatible API routes
+	authMiddleware := s.authMiddleware()
+
 	v1 := s.engine.Group("/v1")
-	v1.Use(AuthMiddleware(s.accessManager))
+	v1.Use(authMiddleware)
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
@@ -404,7 +427,7 @@ func (s *Server) setupRoutes() {
 
 	// Codex CLI direct route aliases (chatgpt_base_url compatible)
 	codexDirect := s.engine.Group("/backend-api/codex")
-	codexDirect.Use(AuthMiddleware(s.accessManager))
+	codexDirect.Use(authMiddleware)
 	{
 		codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
 		codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
@@ -413,7 +436,7 @@ func (s *Server) setupRoutes() {
 
 	// Gemini compatible API routes
 	v1beta := s.engine.Group("/v1beta")
-	v1beta.Use(AuthMiddleware(s.accessManager))
+	v1beta.Use(authMiddleware)
 	{
 		v1beta.GET("/models", s.geminiModelsHandler(geminiHandlers))
 		v1beta.POST("/models/*action", geminiHandlers.GeminiHandler)
@@ -423,7 +446,7 @@ func (s *Server) setupRoutes() {
 	// Root endpoint
 	s.engine.GET("/", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
-			"message": "CLI Proxy API Server",
+			"message": "CornHub Server",
 			"endpoints": []string{
 				"POST /v1/chat/completions",
 				"POST /v1/completions",
@@ -457,7 +480,7 @@ func (s *Server) AttachWebsocketRoute(path string, handler http.Handler) {
 	s.wsRoutes[trimmed] = struct{}{}
 	s.wsRouteMu.Unlock()
 
-	authMiddleware := AuthMiddleware(s.accessManager)
+	authMiddleware := s.authMiddleware()
 	conditionalAuth := func(c *gin.Context) {
 		if !s.wsAuthEnabled.Load() {
 			c.Next()
@@ -487,6 +510,8 @@ func (s *Server) registerManagementRoutes() {
 	mgmt.Use(s.managementAvailabilityMiddleware(), s.mgmt.Middleware())
 	{
 		mgmt.GET("/config", s.mgmt.GetConfig)
+		mgmt.PUT("/config", s.mgmt.PutConfig)
+		mgmt.PATCH("/config", s.mgmt.PutConfig)
 		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
 		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
 		mgmt.GET("/latest-version", s.mgmt.GetLatestVersion)
@@ -515,14 +540,55 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PUT("/proxy-url", s.mgmt.PutProxyURL)
 		mgmt.PATCH("/proxy-url", s.mgmt.PutProxyURL)
 		mgmt.DELETE("/proxy-url", s.mgmt.DeleteProxyURL)
+		mgmt.GET("/proxy-pool", s.mgmt.GetProxyPool)
+		mgmt.PUT("/proxy-pool", s.mgmt.PutProxyPool)
+		mgmt.PATCH("/proxy-pool", s.mgmt.PatchProxyPool)
+		mgmt.DELETE("/proxy-pool", s.mgmt.DeleteProxyPool)
 
 		mgmt.POST("/api-call", s.mgmt.APICall)
+		mgmt.POST("/sync-local-config", s.mgmt.SyncLocalConfig)
+
+		security := mgmt.Group("/security")
+		{
+			security.GET("/summary", s.mgmt.GetSecuritySummary)
+			security.GET("/audit", s.mgmt.GetSecurityAudit)
+			security.GET("/audit/:id", s.mgmt.GetSecurityAuditByID)
+			security.GET("/alerts", s.mgmt.GetSecurityAlerts)
+			security.PATCH("/alerts/:id", s.mgmt.PatchSecurityAlert)
+			security.GET("/review/dispositions", s.mgmt.GetSecurityReviewDispositions)
+			security.POST("/review/:kind/:id/mark-safe", s.mgmt.MarkSecurityReviewSafe)
+			security.GET("/providers/health", s.mgmt.GetSecurityProvidersHealth)
+			security.GET("/host-probe/summary", s.mgmt.GetSecurityHostProbeSummary)
+			security.GET("/host-probe/findings", s.mgmt.GetSecurityHostProbeFindings)
+			security.GET("/shadow-replay/status/:job_id", s.mgmt.GetSecurityShadowReplayStatus)
+			security.GET("/shadow-replay/results", s.mgmt.GetSecurityShadowReplayResults)
+			security.GET("/shadow-replay/results/:job_id", s.mgmt.GetSecurityShadowReplayResult)
+			security.POST("/shadow-replay/results/:job_id/replay", s.mgmt.PostSecurityShadowReplayResultReplay)
+			security.GET("/schema/policy", s.mgmt.GetSecurityPolicySchema)
+			security.POST("/policies/validate", s.mgmt.ValidateSecurityPolicy)
+			security.POST("/policies/simulate", s.mgmt.SimulateSecurityPolicy)
+			security.POST("/policies/publish", s.mgmt.PublishSecurityPolicy)
+			security.GET("/containment", s.mgmt.GetSecurityContainments)
+			security.GET("/containment/:id", s.mgmt.GetSecurityContainmentByID)
+			security.POST("/containment/preview", s.mgmt.PreviewSecurityContainment)
+			security.POST("/containment/apply", s.mgmt.ApplySecurityContainment)
+			security.POST("/containment/:id/release", s.mgmt.ReleaseSecurityContainment)
+		}
+
+		mgmt.GET("/guard-scan", s.mgmt.GetGuardScan)
+		mgmt.GET("/guard-injection-scan", s.mgmt.GetGuardInjectionScan)
+		mgmt.GET("/guard-injection-enabled", s.mgmt.GetGuardInjectionEnabled)
+		mgmt.PUT("/guard-injection-enabled", s.mgmt.PutGuardInjectionEnabled)
+		mgmt.PATCH("/guard-injection-enabled", s.mgmt.PutGuardInjectionEnabled)
+		mgmt.GET("/guard-injection-rules", s.mgmt.GetGuardInjectionRules)
+		mgmt.PUT("/guard-injection-rules", s.mgmt.PutGuardInjectionRules)
 
 		mgmt.GET("/api-keys", s.mgmt.GetAPIKeys)
 		mgmt.PUT("/api-keys", s.mgmt.PutAPIKeys)
 		mgmt.PATCH("/api-keys", s.mgmt.PatchAPIKeys)
 		mgmt.DELETE("/api-keys", s.mgmt.DeleteAPIKeys)
 		mgmt.GET("/api-key-usage", s.mgmt.GetAPIKeyUsage)
+		mgmt.GET("/usage-summary", s.mgmt.GetUsageSummary)
 		mgmt.GET("/usage-queue", s.mgmt.GetUsageQueue)
 
 		mgmt.GET("/gemini-api-key", s.mgmt.GetGeminiKeys)
@@ -643,28 +709,26 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	filePath := managementasset.FilePath(s.configFilePath)
-	if strings.TrimSpace(filePath) == "" {
-		c.AbortWithStatus(http.StatusNotFound)
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Type", "text/html; charset=utf-8")
+
+	if strings.TrimSpace(os.Getenv("MANAGEMENT_STATIC_PATH")) != "" {
+		filePath := managementasset.FilePath(s.configFilePath)
+		if strings.TrimSpace(filePath) == "" {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.File(filePath)
 		return
 	}
 
-	if _, err := os.Stat(filePath); err != nil {
-		if os.IsNotExist(err) {
-			// Synchronously ensure management.html is available with a detached context.
-			// Control panel bootstrap should not be canceled by client disconnects.
-			if !managementasset.EnsureLatestManagementHTML(context.Background(), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
-				c.AbortWithStatus(http.StatusNotFound)
-				return
-			}
-		} else {
-			log.WithError(err).Error("failed to stat management control panel asset")
-			c.AbortWithStatus(http.StatusInternalServerError)
-			return
-		}
+	if len(staticassets.ManagementHTML) == 0 {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
 	}
-
-	c.File(filePath)
+	_, _ = c.Writer.Write(staticassets.ManagementHTML)
 }
 
 func (s *Server) enableKeepAlive(timeout time.Duration, onTimeout func()) {
@@ -1304,6 +1368,7 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 		log.Infof("disable-image-generation updated: %v -> %v", oldCfg.DisableImageGeneration, cfg.DisableImageGeneration)
 	}
 
+	auth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 	applySignatureCacheConfig(oldCfg, cfg)
 
 	if s.handlers != nil && s.handlers.AuthManager != nil {
@@ -1358,7 +1423,7 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 	// Save YAML snapshot for next comparison
 	s.oldConfigYaml, _ = yaml.Marshal(cfg)
 
-	s.handlers.UpdateClients(&cfg.SDKConfig)
+	s.handlers.UpdateConfig(cfg)
 
 	if s.mgmt != nil {
 		s.mgmt.SetConfig(cfg)
@@ -1367,11 +1432,15 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 
 	if s.traffic != nil {
 		s.traffic.SetConfig(traffic.Config{
-			Enabled:       cfg.Traffic.Enabled,
-			MaxEntries:    cfg.Traffic.MaxEntries,
-			PersistToDisk: cfg.Traffic.PersistToDisk,
-			Rules:         cfg.Traffic.Rules,
+			Enabled:           cfg.Traffic.Enabled,
+			MaxEntries:        cfg.Traffic.MaxEntries,
+			PersistToDisk:     cfg.Traffic.PersistToDisk,
+			Rules:             cfg.Traffic.Rules,
+			SecurityMode:      cfg.Security.Mode,
+			RelayVerification: relayVerificationConfig(cfg),
+			ShadowReplay:      shadowReplayConfig(cfg),
 		}, logging.ResolveLogDirectory(cfg))
+		s.traffic.SetDetection(cfg.Traffic.Detection.Enabled, cfg.Traffic.Detection.Rules)
 	}
 
 	// Notify Amp module only when Amp config has changed.
@@ -1419,18 +1488,59 @@ func (s *Server) SetWebsocketAuthChangeHandler(fn func(bool, bool)) {
 
 // (management handlers moved to internal/api/handlers/management)
 
+func (s *Server) authMiddleware() gin.HandlerFunc {
+	return AuthMiddlewareWithConfig(s.accessManager, func() *config.Config {
+		if s == nil {
+			return nil
+		}
+		return s.cfg
+	})
+}
+
 // AuthMiddleware returns a Gin middleware handler that authenticates requests
 // using the configured authentication providers. When no providers are available,
 // it allows all requests (legacy behaviour).
 func AuthMiddleware(manager *sdkaccess.Manager) gin.HandlerFunc {
+	return authMiddleware(manager, nil)
+}
+
+// AuthMiddlewareWithConfig returns an authentication middleware that preserves
+// legacy-open behaviour in monitor mode, but fails closed when security.mode is
+// enforce and no usable inbound access provider/result is available.
+func AuthMiddlewareWithConfig(manager *sdkaccess.Manager, cfgProvider func() *config.Config) gin.HandlerFunc {
+	return authMiddleware(manager, func() bool {
+		cfg := (*config.Config)(nil)
+		if cfgProvider != nil {
+			cfg = cfgProvider()
+		}
+		return cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Security.Mode), "enforce")
+	})
+}
+
+func authMiddleware(manager *sdkaccess.Manager, requireAuth func() bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		stripSecurityReservedHeaders(c.Request)
+		failClosed := (requireAuth != nil && requireAuth()) || securitycontainment.GlobalStrictModeActive(securitycontainment.DefaultStore(), time.Now().UTC())
 		if manager == nil {
+			if failClosed {
+				abortAuthWithSecurityAudit(c, http.StatusServiceUnavailable, "Authentication service unavailable", "access_manager_unavailable")
+				return
+			}
+			attachSecurityGatewayContext(c, nil)
+			if abortRequestDueToContainment(c) {
+				return
+			}
 			c.Next()
+			publishSecurityRequestEnd(c)
 			return
 		}
 
 		result, err := manager.Authenticate(c.Request.Context(), c.Request)
 		if err == nil {
+			if result == nil && failClosed {
+				abortAuthWithSecurityAudit(c, http.StatusUnauthorized, "Authentication required", "access_provider_unavailable")
+				return
+			}
 			if result != nil {
 				c.Set("userApiKey", result.Principal)
 				c.Set("accessProvider", result.Provider)
@@ -1438,7 +1548,12 @@ func AuthMiddleware(manager *sdkaccess.Manager) gin.HandlerFunc {
 					c.Set("accessMetadata", result.Metadata)
 				}
 			}
+			attachSecurityGatewayContext(c, result)
+			if abortRequestDueToContainment(c) {
+				return
+			}
 			c.Next()
+			publishSecurityRequestEnd(c)
 			return
 		}
 
@@ -1446,7 +1561,404 @@ func AuthMiddleware(manager *sdkaccess.Manager) gin.HandlerFunc {
 		if statusCode >= http.StatusInternalServerError {
 			log.Errorf("authentication middleware error: %v", err)
 		}
+		if failClosed {
+			abortAuthWithSecurityAudit(c, statusCode, err.Message, string(err.Code))
+			return
+		}
 		c.AbortWithStatusJSON(statusCode, gin.H{"error": err.Message})
+	}
+}
+
+const (
+	securityEnvelopeSchemaVersion = "security.envelope.v1"
+	securityGatewayContextVersion = "security.gateway_context.v1"
+)
+
+func stripSecurityReservedHeaders(req *http.Request) {
+	if req == nil {
+		return
+	}
+	for name := range req.Header {
+		if identity.ReservedHeader(name) {
+			delete(req.Header, name)
+		}
+	}
+}
+
+func attachSecurityGatewayContext(c *gin.Context, result *sdkaccess.Result) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	requestID := logging.GetGinRequestID(c)
+	if requestID == "" {
+		requestID = logging.GenerateRequestID()
+		logging.SetGinRequestID(c, requestID)
+		c.Request = c.Request.WithContext(logging.WithRequestID(c.Request.Context(), requestID))
+	}
+	traceID := requestID
+	route := c.FullPath()
+	if route == "" && c.Request.URL != nil {
+		route = c.Request.URL.Path
+	}
+	envelope := contract.SecurityEnvelope{
+		SchemaVersion:  securityEnvelopeSchemaVersion,
+		RequestID:      requestID,
+		TraceID:        traceID,
+		CreatedAt:      time.Now().UTC(),
+		SourceIP:       c.ClientIP(),
+		SourceIPClass:  securitySourceIPClass(c.ClientIP()),
+		UserAgentHash:  redact.Fingerprint(c.Request.UserAgent()),
+		Protocol:       c.Request.Proto,
+		Route:          route,
+		Method:         c.Request.Method,
+		RequestClass:   securityRequestClass(c),
+		WebSocket:      securityIsWebSocket(c.Request),
+		TrustedSource:  "gateway",
+		Provenance:     "trusted_gateway_context",
+		ContentSize:    c.Request.ContentLength,
+		ContentHashAlg: "none",
+	}
+	envelope.ContentLabels = securityContentLabelsFromGin(c)
+	if result != nil {
+		envelope.PrincipalID = redact.Fingerprint(result.Principal)
+		envelope.ClientKeyID = envelope.PrincipalID
+		envelope.ActorID = envelope.PrincipalID
+		envelope.AccessProvider = result.Provider
+		envelope.Metadata = contract.SecurityMetadata(result.Metadata)
+	}
+	mergeSecurityGuardMetadata(c, &envelope)
+	gatewayContext := contract.GatewayContext{
+		Envelope:      envelope,
+		AuditStreamID: requestID,
+		CreatedAt:     envelope.CreatedAt,
+	}
+	c.Set(securityGatewayContextVersion, gatewayContext)
+	c.Set("securityGatewayContext", gatewayContext)
+	c.Request = c.Request.WithContext(identity.WithGatewayContext(c.Request.Context(), gatewayContext))
+	publishSecurityRequestStart(gatewayContext)
+}
+
+func securityContentLabelsFromGin(c *gin.Context) []string {
+	if c == nil {
+		return nil
+	}
+	value, exists := c.Get("security.content_labels")
+	if !exists {
+		return nil
+	}
+	labels, ok := value.([]string)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(labels))
+	seen := make(map[string]struct{}, len(labels))
+	for _, label := range labels {
+		label = strings.TrimSpace(label)
+		if label == "" {
+			continue
+		}
+		if _, ok := seen[label]; ok {
+			continue
+		}
+		seen[label] = struct{}{}
+		out = append(out, label)
+	}
+	return out
+}
+
+func mergeSecurityGuardMetadata(c *gin.Context, envelope *contract.SecurityEnvelope) {
+	if c == nil || envelope == nil {
+		return
+	}
+	value, exists := c.Get("security.guard_findings")
+	if !exists {
+		return
+	}
+	findings, ok := value.([]traffic.Detection)
+	if !ok || len(findings) == 0 {
+		return
+	}
+	if envelope.Metadata == nil {
+		envelope.Metadata = contract.SecurityMetadata{}
+	}
+	envelope.Metadata["guard_detected"] = "true"
+	envelope.Metadata["guard_count"] = fmt.Sprintf("%d", len(findings))
+	maxLevel := traffic.LevelNotice
+	categories := make([]string, 0, len(findings))
+	seen := make(map[string]struct{}, len(findings))
+	for _, finding := range findings {
+		if strings.EqualFold(finding.Level, traffic.LevelWarning) {
+			maxLevel = traffic.LevelWarning
+		}
+		category := strings.TrimSpace(finding.Category)
+		if category == "" {
+			continue
+		}
+		if _, ok := seen[category]; ok {
+			continue
+		}
+		seen[category] = struct{}{}
+		categories = append(categories, category)
+	}
+	envelope.Metadata["guard_max_level"] = maxLevel
+	if len(categories) > 0 {
+		envelope.Metadata["guard_categories"] = strings.Join(categories, ",")
+	}
+}
+
+func publishSecurityRequestStart(ctx contract.GatewayContext) {
+	publishSecurityAuditEvent(contract.AuditEvent{
+		EventType:       audit.EventRequestStart,
+		RequestID:       ctx.Envelope.RequestID,
+		TraceID:         ctx.Envelope.TraceID,
+		Severity:        "info",
+		Outcome:         contract.AuditOutcomeSuccess,
+		FinalOutcome:    string(contract.AuditOutcomeSuccess),
+		Context:         &ctx.Envelope,
+		Resource:        ctx.Envelope.Route,
+		Operation:       ctx.Envelope.Method,
+		RedactionStatus: "redacted",
+		RawAvailable:    false,
+		Timestamp:       time.Now().UTC(),
+	})
+}
+
+func publishSecurityRequestEnd(c *gin.Context) {
+	ctx, ok := securityGatewayContextFromGin(c)
+	if !ok {
+		return
+	}
+	statusCode := c.Writer.Status()
+	outcome := contract.AuditOutcomeSuccess
+	if statusCode >= http.StatusBadRequest {
+		outcome = contract.AuditOutcomeFailure
+	}
+	publishSecurityAuditEvent(contract.AuditEvent{
+		EventType:       audit.EventRequestEnd,
+		RequestID:       ctx.Envelope.RequestID,
+		TraceID:         ctx.Envelope.TraceID,
+		Severity:        securityAuditSeverityForStatus(statusCode),
+		Outcome:         outcome,
+		FinalOutcome:    string(outcome),
+		Context:         &ctx.Envelope,
+		Resource:        ctx.Envelope.Route,
+		Operation:       ctx.Envelope.Method,
+		RedactionStatus: "redacted",
+		RawAvailable:    false,
+		Timestamp:       time.Now().UTC(),
+		Metadata: contract.SecurityMetadata{
+			"http_status": fmt.Sprintf("%d", statusCode),
+		},
+	})
+}
+
+func abortAuthWithSecurityAudit(c *gin.Context, statusCode int, message, reasonCode string) {
+	if c == nil {
+		return
+	}
+	if statusCode <= 0 {
+		statusCode = http.StatusUnauthorized
+	}
+	attachSecurityGatewayContext(c, nil)
+	publishSecurityAuthDeniedDecision(c, message, reasonCode)
+	c.AbortWithStatusJSON(statusCode, gin.H{"error": message})
+	publishSecurityRequestEnd(c)
+}
+
+func abortRequestDueToContainment(c *gin.Context) bool {
+	ctx, ok := securityGatewayContextFromGin(c)
+	if !ok {
+		return false
+	}
+	state, ok := securitycontainment.MatchIngress(
+		securitycontainment.DefaultStore(),
+		ctx.Envelope.ClientKeyID,
+		ctx.Envelope.TenantID,
+		time.Now().UTC(),
+	)
+	if !ok {
+		return false
+	}
+	publishSecurityContainmentDeniedDecision(c, ctx, state)
+	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+		"error":          "Request blocked by active security containment",
+		"containment_id": state.ContainmentID,
+	})
+	publishSecurityRequestEnd(c)
+	return true
+}
+
+func publishSecurityContainmentDeniedDecision(c *gin.Context, ctx contract.GatewayContext, state contract.ContainmentState) {
+	now := time.Now().UTC()
+	severity := "high"
+	if state.Level == contract.ContainmentLevelGlobal {
+		severity = "critical"
+	}
+	reasonCodes := []string{"containment_ingress_denied"}
+	if action := strings.ToLower(strings.TrimSpace(state.Action)); action != "" {
+		reasonCodes = append(reasonCodes, "containment_"+action)
+	}
+	decision := contract.PolicyDecision{
+		SchemaVersion: "security.policy_decision.v1",
+		DecisionID:    "containment-" + redact.Fingerprint(ctx.Envelope.RequestID+"|"+state.ContainmentID+"|"+state.Action),
+		Stage:         contract.PEPStageIngressAuth,
+		PEPLayer:      contract.PEPStageIngressAuth,
+		Action:        contract.DecisionActionDeny,
+		Mode:          contract.EnforcementModeEnforce,
+		Allowed:       false,
+		Severity:      severity,
+		Reason:        "request blocked by active containment",
+		ReasonCodes:   reasonCodes,
+		EvaluatedAt:   now,
+		Metadata: contract.SecurityMetadata{
+			"containment_id":     state.ContainmentID,
+			"containment_level":  string(state.Level),
+			"containment_action": state.Action,
+		},
+	}
+	publishSecurityAuditEvent(contract.AuditEvent{
+		EventType:       audit.EventPolicyDecision,
+		RequestID:       ctx.Envelope.RequestID,
+		TraceID:         ctx.Envelope.TraceID,
+		Severity:        severity,
+		Outcome:         contract.AuditOutcomeDenied,
+		FinalOutcome:    string(contract.AuditOutcomeDenied),
+		Context:         &ctx.Envelope,
+		Decision:        &decision,
+		Containment:     &state,
+		Resource:        ctx.Envelope.Route,
+		Operation:       ctx.Envelope.Method,
+		RedactionStatus: "redacted",
+		RawAvailable:    false,
+		Timestamp:       now,
+	})
+}
+
+func publishSecurityAuthDeniedDecision(c *gin.Context, message, reasonCode string) {
+	ctx, ok := securityGatewayContextFromGin(c)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(reasonCode) == "" {
+		reasonCode = "auth_denied"
+	}
+	if strings.TrimSpace(message) == "" {
+		message = "Authentication required"
+	}
+	decision := contract.PolicyDecision{
+		SchemaVersion: "security.policy_decision.v1",
+		DecisionID:    "auth-" + redact.Fingerprint(ctx.Envelope.RequestID+"|"+reasonCode),
+		Stage:         contract.PEPStageIngressAuth,
+		PEPLayer:      contract.PEPStageIngressAuth,
+		Action:        contract.DecisionActionDeny,
+		Mode:          contract.EnforcementModeEnforce,
+		Allowed:       false,
+		Severity:      "high",
+		Reason:        message,
+		ReasonCodes:   []string{reasonCode},
+		EvaluatedAt:   now,
+	}
+	publishSecurityAuditEvent(contract.AuditEvent{
+		EventType:       audit.EventPolicyDecision,
+		RequestID:       ctx.Envelope.RequestID,
+		TraceID:         ctx.Envelope.TraceID,
+		Severity:        "warning",
+		Outcome:         contract.AuditOutcomeDenied,
+		FinalOutcome:    string(contract.AuditOutcomeDenied),
+		Context:         &ctx.Envelope,
+		Decision:        &decision,
+		Resource:        ctx.Envelope.Route,
+		Operation:       ctx.Envelope.Method,
+		RedactionStatus: "redacted",
+		RawAvailable:    false,
+		Timestamp:       now,
+	})
+}
+
+func securityGatewayContextFromGin(c *gin.Context) (contract.GatewayContext, bool) {
+	if c == nil {
+		return contract.GatewayContext{}, false
+	}
+	if value, exists := c.Get(securityGatewayContextVersion); exists {
+		if ctx, ok := value.(contract.GatewayContext); ok {
+			return ctx, true
+		}
+	}
+	if value, exists := c.Get("securityGatewayContext"); exists {
+		if ctx, ok := value.(contract.GatewayContext); ok {
+			return ctx, true
+		}
+	}
+	return contract.GatewayContext{}, false
+}
+
+func publishSecurityAuditEvent(event contract.AuditEvent) {
+	if event.EventID == "" {
+		event.EventID = "audit-" + logging.GenerateRequestID()
+	}
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now().UTC()
+	}
+	audit.Default.Publish(event)
+}
+
+func securityRequestClass(c *gin.Context) string {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return "unknown"
+	}
+	path := c.Request.URL.Path
+	switch {
+	case strings.HasPrefix(path, "/v0/management"):
+		return "management"
+	case strings.HasPrefix(path, "/v1/responses") || strings.Contains(path, "/responses"):
+		return "responses"
+	case strings.Contains(path, "/chat/completions"):
+		return "chat_completion"
+	case strings.Contains(path, "/completions"):
+		return "completion"
+	case strings.Contains(path, "/models"):
+		return "models"
+	default:
+		return "ai_api"
+	}
+}
+
+func securityIsWebSocket(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(req.Header.Get("Upgrade")), "websocket")
+}
+
+func securitySourceIPClass(rawIP string) string {
+	ip := net.ParseIP(strings.TrimSpace(rawIP))
+	if ip == nil {
+		return "unknown"
+	}
+	if ip.IsLoopback() {
+		return "loopback"
+	}
+	if ip.IsPrivate() {
+		return "private"
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+		return "link_local"
+	}
+	if ip.IsMulticast() {
+		return "multicast"
+	}
+	return "public"
+}
+
+func securityAuditSeverityForStatus(statusCode int) string {
+	switch {
+	case statusCode >= http.StatusInternalServerError:
+		return "high"
+	case statusCode >= http.StatusBadRequest:
+		return "medium"
+	default:
+		return "info"
 	}
 }
 
@@ -1482,4 +1994,46 @@ func configuredSignatureBypassStrict(cfg *config.Config) bool {
 		return *cfg.AntigravitySignatureBypassStrict
 	}
 	return false
+}
+
+func relayVerificationConfig(cfg *config.Config) traffic.RelayVerificationConfig {
+	if cfg == nil {
+		return traffic.RelayVerificationConfig{}
+	}
+	keys := make([]traffic.RelayPublicKey, 0, len(cfg.Security.Relay.PublicKeys))
+	for _, key := range cfg.Security.Relay.PublicKeys {
+		keys = append(keys, traffic.RelayPublicKey{KeyID: key.KeyID, PublicKey: key.PublicKey})
+	}
+	return traffic.RelayVerificationConfig{
+		Required:            cfg.Security.Relay.Required,
+		MaxClockSkewSeconds: cfg.Security.Relay.MaxClockSkewSeconds,
+		NonceWindowSeconds:  cfg.Security.Relay.NonceWindowSeconds,
+		PublicKeys:          keys,
+	}
+}
+
+func shadowReplayConfig(cfg *config.Config) traffic.ShadowReplayConfig {
+	if cfg == nil {
+		return traffic.ShadowReplayConfig{}
+	}
+	routes := cfg.Security.ShadowReplay.HTTPRoutes()
+	return traffic.ShadowReplayConfig{
+		Enabled:         cfg.Security.ShadowReplay.Enabled,
+		CaptureEvidence: cfg.Security.ShadowReplay.CaptureEvidence,
+		PersistResults:  cfg.Security.ShadowReplay.PersistResults,
+		ResultPath:      cfg.Security.ShadowReplay.ResultPath,
+		PersistEvidence: cfg.Security.ShadowReplay.PersistEvidence,
+		EvidencePath:    cfg.Security.ShadowReplay.EvidencePath,
+		EvidenceKey:     cfg.Security.ShadowReplay.EvidenceKeyMaterial(),
+		AsyncWorkers:    cfg.Security.ShadowReplay.AsyncWorkers,
+		Routes:          routes,
+		Transport:       egress.WrapRoundTripper(nil, shadowReplayEgressOptions(cfg, routes)),
+	}
+}
+
+func shadowReplayEgressOptions(cfg *config.Config, routes []provenance.ShadowReplayHTTPRoute) egress.EvalOptions {
+	opts := egress.ProviderEvalOptions(cfg, nil, egress.TargetKindProviderCall)
+	opts.ProviderID = "shadow_replay"
+	opts.AllowedHosts = append(opts.AllowedHosts, provenance.ShadowReplayHTTPRouteHosts(routes)...)
+	return opts
 }

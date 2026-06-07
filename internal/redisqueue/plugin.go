@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	coreusage "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
+	internallogging "github.com/H1d3rOne/CornHub/v7/internal/logging"
+	coreusage "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/usage"
 )
 
 func init() {
@@ -86,7 +86,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		ResponseHeaders: record.ResponseHeaders,
 	}
 
-	payload, err := json.Marshal(queuedUsageDetail{
+	queued := queuedUsageDetail{
 		requestDetail:   detail,
 		Provider:        provider,
 		Model:           modelName,
@@ -96,10 +96,12 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		APIKey:          apiKey,
 		RequestID:       requestID,
 		ReasoningEffort: reasoningEffort,
-	})
+	}
+	payload, err := json.Marshal(queued)
 	if err != nil {
 		return
 	}
+	recordUsageStats(queued)
 	Enqueue(payload)
 }
 

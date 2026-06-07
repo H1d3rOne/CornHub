@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 func TestNewConfigSynthesizer(t *testing.T) {

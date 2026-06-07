@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -154,6 +155,7 @@ func RecordAPIResponseError(ctx context.Context, cfg *config.Config, err error) 
 
 // AppendAPIResponseChunk appends an upstream response chunk to Gin context for request logging.
 func AppendAPIResponseChunk(ctx context.Context, cfg *config.Config, chunk []byte) {
+	provenance.RecordUpstreamResponseBytes(ctx, chunk)
 	if cfg == nil || !cfg.RequestLog {
 		return
 	}
@@ -287,6 +289,7 @@ func WebsocketUpgradeRequestURL(rawURL string) string {
 
 // AppendAPIWebsocketResponse stores an upstream websocket response frame in Gin context.
 func AppendAPIWebsocketResponse(ctx context.Context, cfg *config.Config, payload []byte) {
+	provenance.RecordUpstreamResponseBytes(ctx, payload)
 	if cfg == nil || !cfg.RequestLog {
 		return
 	}

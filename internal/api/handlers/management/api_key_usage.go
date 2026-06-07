@@ -5,13 +5,14 @@ import (
 	"strings"
 	"time"
 
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	"github.com/gin-gonic/gin"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
 type apiKeyUsageEntry struct {
 	Success        int64                          `json:"success"`
 	Failed         int64                          `json:"failed"`
+	KeyFingerprint string                         `json:"key_fingerprint,omitempty"`
 	RecentRequests []coreauth.RecentRequestBucket `json:"recent_requests"`
 }
 
@@ -41,7 +42,7 @@ func mergeRecentRequestBuckets(dst, src []coreauth.RecentRequestBucket) []coreau
 }
 
 // GetAPIKeyUsage returns recent request buckets for all in-memory api_key auths,
-// grouped by provider and keyed by "base_url|api_key".
+// grouped by provider and keyed by "base_url|api_key_fingerprint".
 func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 	if h == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler not initialized"})
@@ -77,7 +78,8 @@ func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 				baseURL = strings.TrimSpace(auth.Attributes["base-url"])
 			}
 		}
-		compositeKey := baseURL + "|" + apiKey
+		keyFingerprint := secretFingerprint(apiKey)
+		compositeKey := baseURL + "|" + keyFingerprint
 		provider := strings.ToLower(strings.TrimSpace(auth.Provider))
 		if provider == "" {
 			provider = "unknown"
@@ -99,6 +101,7 @@ func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 		providerBucket[compositeKey] = apiKeyUsageEntry{
 			Success:        auth.Success,
 			Failed:         auth.Failed,
+			KeyFingerprint: keyFingerprint,
 			RecentRequests: recent,
 		}
 	}

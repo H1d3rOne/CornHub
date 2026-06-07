@@ -6,9 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -25,28 +26,20 @@ import (
 //
 // Returns:
 //   - *http.Client: An HTTP client with configured proxy or transport
-func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
+func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *cornhubauth.Auth, timeout time.Duration) *http.Client {
 	httpClient := &http.Client{}
 	if timeout > 0 {
 		httpClient.Timeout = timeout
 	}
 
-	// Priority 1: Use auth.ProxyURL if configured
-	var proxyURL string
-	if auth != nil {
-		proxyURL = strings.TrimSpace(auth.ProxyURL)
-	}
-
-	// Priority 2: Use cfg.ProxyURL if auth proxy is not configured
-	if proxyURL == "" && cfg != nil {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
+	proxyURL, _ := selectedProxySetting(cfg, auth)
+	var transport http.RoundTripper
 
 	// If we have a proxy URL configured, set up the transport
 	if proxyURL != "" {
 		transport := buildProxyTransport(proxyURL)
 		if transport != nil {
-			httpClient.Transport = transport
+			httpClient.Transport = wrapProviderEgressTransport(transport, cfg, auth, egress.TargetKindProviderCall)
 			return httpClient
 		}
 		// If proxy setup failed, log and fall through to context RoundTripper
@@ -54,11 +47,32 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 	}
 
 	// Priority 3: Use RoundTripper from context (typically from RoundTripperFor)
-	if rt, ok := ctx.Value("cliproxy.roundtripper").(http.RoundTripper); ok && rt != nil {
-		httpClient.Transport = rt
+	if ctx != nil {
+		if rt, ok := ctx.Value("cornhub.roundtripper").(http.RoundTripper); ok && rt != nil {
+			transport = rt
+		}
 	}
+	httpClient.Transport = wrapProviderEgressTransport(transport, cfg, auth, egress.TargetKindProviderCall)
 
 	return httpClient
+}
+
+func selectedProxySetting(cfg *config.Config, auth *cornhubauth.Auth) (string, string) {
+	if auth != nil {
+		if proxyURL := strings.TrimSpace(auth.ProxyURL); proxyURL != "" {
+			return proxyURL, "auth"
+		}
+	}
+	if cfg != nil {
+		if proxyURL := strings.TrimSpace(cfg.ProxyURL); proxyURL != "" {
+			return proxyURL, "config"
+		}
+	}
+	return "", ""
+}
+
+func wrapProviderEgressTransport(base http.RoundTripper, cfg *config.Config, auth *cornhubauth.Auth, targetKind string) http.RoundTripper {
+	return egress.WrapRoundTripper(base, egress.ProviderEvalOptions(cfg, auth, targetKind))
 }
 
 // buildProxyTransport creates an HTTP transport configured for the given proxy URL.

@@ -14,9 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/auth/authegress"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -119,6 +120,7 @@ func NewDeviceFlowClientWithDeviceIDAndProxyURL(cfg *config.Config, deviceID str
 	}
 	sdkCfg.ProxyURL = effectiveProxyURL
 	client = util.SetProxy(&sdkCfg, client)
+	client = authegress.WrapClient(client, cfg, "kimi_auth", effectiveProxyURL)
 
 	resolvedDeviceID := strings.TrimSpace(deviceID)
 	if resolvedDeviceID == "" {
@@ -165,7 +167,7 @@ func getHostname() string {
 // commonHeaders returns headers required for Kimi API requests.
 func (c *DeviceFlowClient) commonHeaders() map[string]string {
 	return map[string]string{
-		"X-Msh-Platform":     "cli-proxy-api",
+		"X-Msh-Platform":     "cornhub",
 		"X-Msh-Version":      "1.0.0",
 		"X-Msh-Device-Name":  getHostname(),
 		"X-Msh-Device-Model": getDeviceModel(),

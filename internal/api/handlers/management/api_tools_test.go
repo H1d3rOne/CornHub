@@ -3,11 +3,12 @@ package management
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	sdkconfig "github.com/H1d3rOne/CornHub/v7/sdk/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 func TestAPICallTransportDirectBypassesGlobalProxy(t *testing.T) {
@@ -26,6 +27,79 @@ func TestAPICallTransportDirectBypassesGlobalProxy(t *testing.T) {
 	}
 	if httpTransport.Proxy != nil {
 		t.Fatal("expected direct transport to disable proxy function")
+	}
+}
+
+func TestEvaluateAPICallSecurityDeniesUnregisteredHostInScopedMode(t *testing.T) {
+	t.Parallel()
+
+	h := &Handler{
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				Mode: "enforce",
+				Egress: config.SecurityEgressConfig{
+					DenyPrivateNetwork: true,
+					DenyMetadata:       true,
+					DenyUnregistered:   true,
+					AllowedSchemes:     []string{"https"},
+					AllowedHosts:       []string{"api.allowed.example"},
+				},
+				Management: config.SecurityManagementConfig{
+					APICallMode: "scoped",
+				},
+			},
+		},
+	}
+
+	parsed, errParse := url.Parse("https://evil.example.test/v1")
+	if errParse != nil {
+		t.Fatalf("url.Parse returned error: %v", errParse)
+	}
+
+	check := h.evaluateAPICallSecurity(context.Background(), parsed.String(), parsed, http.MethodGet, "", false, nil)
+	if check.Allowed {
+		t.Fatalf("expected api-call to be denied, got %#v", check.Decision)
+	}
+	if check.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", check.StatusCode, http.StatusForbidden)
+	}
+}
+
+func TestEvaluateAPICallSecurityDeniesResolvedPrivateHostInScopedMode(t *testing.T) {
+	t.Parallel()
+
+	h := &Handler{
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				Mode: "enforce",
+				Egress: config.SecurityEgressConfig{
+					DenyPrivateNetwork: true,
+					DenyMetadata:       true,
+					DenyUnregistered:   true,
+					AllowedSchemes:     []string{"https"},
+					AllowedHosts:       []string{"localhost"},
+				},
+				Management: config.SecurityManagementConfig{
+					APICallMode: "scoped",
+				},
+			},
+		},
+	}
+
+	parsed, errParse := url.Parse("https://localhost/v1")
+	if errParse != nil {
+		t.Fatalf("url.Parse returned error: %v", errParse)
+	}
+
+	check := h.evaluateAPICallSecurity(context.Background(), parsed.String(), parsed, http.MethodGet, "", false, nil)
+	if check.Allowed {
+		t.Fatalf("expected private-resolved api-call to be denied, got %#v", check.Decision)
+	}
+	if check.Target.ResolvedIP == "" {
+		t.Fatalf("expected resolved IP in target: %#v", check.Target)
+	}
+	if len(check.Decision.ReasonCodes) == 0 || check.Decision.ReasonCodes[0] != "deny_private_network" {
+		t.Fatalf("reason codes = %#v, want deny_private_network", check.Decision.ReasonCodes)
 	}
 }
 

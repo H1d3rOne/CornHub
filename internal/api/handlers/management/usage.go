@@ -7,17 +7,28 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/redisqueue"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
 )
+
+// GetUsageSummary returns an in-memory usage snapshot without consuming the usage queue.
+func (h *Handler) GetUsageSummary(c *gin.Context) {
+	if h == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
+		return
+	}
+
+	c.JSON(http.StatusOK, redactedUsageStatsSnapshot(redisqueue.SnapshotUsageStats()))
+}
 
 type usageQueueRecord []byte
 
 func (r usageQueueRecord) MarshalJSON() ([]byte, error) {
-	if json.Valid(r) {
-		return append([]byte(nil), r...), nil
+	redacted := redactedUsageQueueBytes(r)
+	if json.Valid(redacted) {
+		return append([]byte(nil), redacted...), nil
 	}
-	return json.Marshal(string(r))
+	return json.Marshal(string(redacted))
 }
 
 // GetUsageQueue pops queued usage records from the usage queue.

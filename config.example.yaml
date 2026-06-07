@@ -22,15 +22,14 @@ remote-management:
   # Leave empty to disable the Management API entirely (404 for all /v0/management routes).
   secret-key: ""
 
-  # Disable the bundled management control panel asset download and HTTP route when true.
+  # Disable the bundled management control panel HTTP route when true.
   disable-control-panel: false
 
-  # Disable automatic periodic background updates of the management panel from GitHub (default: false).
-  # When enabled, the panel is only downloaded on first access if missing, and never auto-updated afterward.
-  # disable-auto-update-panel: false
+  # Reserved for compatibility. CornHub serves a built-in management panel and does not auto-update from a remote source.
+  # disable-auto-update-panel: true
 
-  # GitHub repository for the management control panel. Accepts a repository URL or releases API URL.
-  panel-github-repository: "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
+  # Optional override for an external management panel source. Leave empty to use the built-in panel.
+  panel-github-repository: ""
 
 # API keys for authentication
 api-keys:
@@ -131,6 +130,129 @@ traffic:
                        #   body-replace: '"model":"y"'
                        #   set-headers: {X-Foo: bar}
                        #   remove-headers: [X-Bar]
+  detection:           # Guard prompt/context-injection detection (Guard panel).
+    enabled: false     # Real-time scanning of intercepted bodies. Request-phase
+                       # scans only POST/PUT/PATCH; response-phase scans any method.
+                       # Built-in EN/CN rules always apply and are never stored here.
+    rules: []          # Custom detection rules merged with the built-ins. Each rule:
+                       #   enabled: true
+                       #   name: block-secret-exfil
+                       #   phase: request        # "request" | "response" | "" (both)
+                       #   pattern: 'exfiltrate\s+secret'  # regex, matched case-insensitively
+                       #   level: warning        # "warning" | "notice"
+                       #   action: flag          # "flag" (alert only) | "block"
+                       #   category: secret_exfiltration # optional policy/audit category
+                       #   confidence: 0.85      # optional 0..1 confidence for PDP/audit
+                       #   description: human-readable note
+                       # Findings are bridged through PDP and linked to
+                       # policy_decision + detector_finding audit events.
+                       # action "block": request-phase match -> 403; non-streaming
+                       # response match -> body replaced. Streaming stays flag-only
+                       # unless security.mode=enforce prebuffers a high-risk route
+                       # before first-byte delivery.
+                       # Suspicious low-origin-confidence responses also receive
+                       # digest-only shadow replay dry-run job metadata for later
+                       # direct-provider or trusted-backup comparison.
+
+# AI security gateway controls.
+# Defaults preserve legacy compatibility. Set mode to "enforce" only after
+# validating provider allowlists and management workflows.
+security:
+  mode: "monitor"      # "monitor" keeps compatibility; "enforce" enables fail-closed safety defaults where wired.
+  egress:
+    deny-private-network: true
+    deny-metadata: true
+    deny-unregistered: true
+    allowed-schemes: ["https"]
+    allowed-hosts: []  # Add provider/API hostnames allowed for scoped management api-call and provider egress checks.
+                       # In enforce mode, Guard-risk and low-origin-confidence
+                       # contexts also restrict provider egress through PDP.
+  host-probe:
+    # Optional host-level monitor for outbound process activity outside the
+    # CornHub gateway process. It uses read-only OS snapshots (lsof/netstat)
+    # and emits host_probe_event audit records; it does not install firewall
+    # rules or kill processes.
+    enabled: false
+    interval-seconds: 60
+    command-timeout-seconds: 3
+    # These flags are ORed with security.egress deny flags when the probe is enabled.
+    deny-private-network: true
+    deny-metadata: true
+    deny-unregistered: true
+    # Extra allowlist entries for host-probe classification. Provider base URLs
+    # and security.egress.allowed-hosts are already included.
+    allowed-hosts: []
+    # Process basenames that are expected to make outbound connections and
+    # should not produce generic unregistered-host findings. Metadata/private
+    # findings are still recorded.
+    allowed-processes: []
+    # Empty uses the built-in list: shells, curl/wget/nc, ssh/scp, Python/Node,
+    # osascript, PowerShell, and similar high-risk process names.
+    high-risk-processes: []
+    # Read process arguments with ps for in-memory classification of sensitive
+    # command execution, sensitive file access, and HTTP upload methods. Raw
+    # arguments are never written to audit events.
+    inspect-process-args: false
+    # Emit a local alarm sound when a new deduplicated suspicious finding is
+    # published. The sound is local-only and does not expose finding details.
+    alert-sound: false
+    # Minimum seconds between alarm sounds to avoid alert storms.
+    alert-sound-cooldown-seconds: 30
+    max-events: 64
+    dedupe-seconds: 600
+  alerts:
+    # Redacted security alert history and optional webhook delivery. Webhook
+    # payloads contain only sanitized alert/audit/finding identifiers and
+    # bounded metadata; raw prompts, responses, process arguments, headers and
+    # local file paths are not sent.
+    max-events: 1024
+    webhook:
+      enabled: false
+      url: ""
+      cooldown-seconds: 30
+  relay:
+    # Optional Ed25519 verification for trusted upstream relay response headers.
+    # Verified signatures raise origin confidence; invalid signatures lower it and
+    # emit response provenance findings when traffic.detection.enabled=true.
+    # When security.mode is "enforce" and required=true, non-streaming responses
+    # fail closed and SSE responses are first-byte prebuffered before relay
+    # verification. Fail-closed states include absent, invalid, stale, replayed,
+    # or digest-mismatched signed relay headers.
+    required: false
+    max-clock-skew-seconds: 300
+    nonce-window-seconds: 600
+    public-keys: []
+    # - key-id: "relay-prod-1"
+    #   public-key: "base64-or-hex-ed25519-public-key"
+  shadow-replay:
+    # Optional operator-controlled direct-provider comparison for suspicious
+    # low-origin-confidence responses. Jobs/results stay digest-only; raw request
+    # evidence is handed to the runner only when capture-evidence is explicitly enabled.
+    enabled: false
+    capture-evidence: false # Opt-in raw evidence handoff for bounded non-streaming replay.
+    persist-results: false
+    result-path: "" # Empty defaults to logs/shadow_replay_results.log.
+    persist-evidence: false # Store encrypted raw evidence for delayed/manual replay.
+    evidence-path: "" # Empty defaults to logs/shadow_replay_evidence/.
+    evidence-key-env: "" # Environment variable holding the evidence encryption key.
+    async-workers: 0 # Background workers for delayed replay when encrypted evidence is stored.
+    routes: []
+    # - route: "direct_provider" # or "trusted_backup"
+    #   base-url: "https://api.example.invalid"
+    #   path: "/v1/chat/completions"
+    #   provider: "example-direct"
+    #   headers:
+    #     Authorization: "Bearer <direct-provider-api-key>"
+    #   forward-request-headers: ["Content-Type", "Accept"]
+    #   max-response-bytes: 1048576
+  management:
+    # "monitor": legacy behavior; "disabled": block /v0/management/api-call;
+    # "scoped": allow only safe methods, HTTPS, configured/provider-bound hosts, and no Host override.
+    # In security.mode=enforce, empty defaults to "disabled".
+    api-call-mode: "monitor"
+    api-call-max-response-bytes: 1048576
+    # Raw config.yaml export includes secrets. In security.mode=enforce it is blocked unless explicitly enabled.
+    allow-raw-config-export: false
 
 # When true, enable Gemini CLI internal endpoints (/v1internal:*).
 # Default is false for safety.
@@ -256,7 +378,7 @@ nonstream-keepalive-interval: 0
 #     api-key: "sk-or-v1-..."
 #     headers:
 #       HTTP-Referer: "https://example.com"
-#       X-Title: "CLIProxyAPI"
+#       X-Title: "CornHub"
 #     models:
 #       - name: "anthropic/claude-sonnet-4"
 #         alias: "claude-sonnet-4"

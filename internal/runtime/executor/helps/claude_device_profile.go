@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 const (
@@ -240,7 +240,7 @@ func firstNonEmptyHeader(headers http.Header, name, fallback string) string {
 	return fallback
 }
 
-func claudeDeviceProfileScopeKey(auth *cliproxyauth.Auth, apiKey string) string {
+func claudeDeviceProfileScopeKey(auth *cornhubauth.Auth, apiKey string) string {
 	switch {
 	case auth != nil && strings.TrimSpace(auth.ID) != "":
 		return "auth:" + strings.TrimSpace(auth.ID)
@@ -251,7 +251,7 @@ func claudeDeviceProfileScopeKey(auth *cliproxyauth.Auth, apiKey string) string 
 	}
 }
 
-func claudeDeviceProfileCacheKey(auth *cliproxyauth.Auth, apiKey string) string {
+func claudeDeviceProfileCacheKey(auth *cornhubauth.Auth, apiKey string) string {
 	sum := sha256.Sum256([]byte(claudeDeviceProfileScopeKey(auth, apiKey)))
 	return hex.EncodeToString(sum[:])
 }
@@ -277,7 +277,7 @@ func purgeExpiredClaudeDeviceProfiles() {
 	claudeDeviceProfileCacheMu.Unlock()
 }
 
-func ResolveClaudeDeviceProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header, cfg *config.Config) ClaudeDeviceProfile {
+func ResolveClaudeDeviceProfile(auth *cornhubauth.Auth, apiKey string, headers http.Header, cfg *config.Config) ClaudeDeviceProfile {
 	claudeDeviceProfileCacheCleanupOnce.Do(startClaudeDeviceProfileCacheCleanup)
 
 	cacheKey := claudeDeviceProfileCacheKey(auth, apiKey)

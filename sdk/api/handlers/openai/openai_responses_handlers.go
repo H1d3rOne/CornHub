@@ -15,11 +15,11 @@ import (
 	"net/http"
 	"sort"
 
+	. "github.com/H1d3rOne/CornHub/v7/internal/constant"
+	"github.com/H1d3rOne/CornHub/v7/internal/interfaces"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers"
 	"github.com/gin-gonic/gin"
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )

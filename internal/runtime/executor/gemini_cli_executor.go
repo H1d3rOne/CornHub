@@ -4,27 +4,25 @@
 package executor
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/geminicli"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
+	"github.com/H1d3rOne/CornHub/v7/internal/runtime/executor/helps"
+	"github.com/H1d3rOne/CornHub/v7/internal/runtime/geminicli"
+	"github.com/H1d3rOne/CornHub/v7/internal/thinking"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -65,7 +63,7 @@ func NewGeminiCLIExecutor(cfg *config.Config) *GeminiCLIExecutor {
 func (e *GeminiCLIExecutor) Identifier() string { return "gemini-cli" }
 
 // PrepareRequest injects Gemini CLI credentials into the outgoing HTTP request.
-func (e *GeminiCLIExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
+func (e *GeminiCLIExecutor) PrepareRequest(req *http.Request, auth *cornhubauth.Auth) error {
 	if req == nil {
 		return nil
 	}
@@ -91,7 +89,7 @@ func (e *GeminiCLIExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth
 }
 
 // HttpRequest injects Gemini CLI credentials into the request and executes it.
-func (e *GeminiCLIExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Auth, req *http.Request) (*http.Response, error) {
+func (e *GeminiCLIExecutor) HttpRequest(ctx context.Context, auth *cornhubauth.Auth, req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, fmt.Errorf("gemini-cli executor: request is nil")
 	}
@@ -107,7 +105,7 @@ func (e *GeminiCLIExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.
 }
 
 // Execute performs a non-streaming request to the Gemini CLI API.
-func (e *GeminiCLIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+func (e *GeminiCLIExecutor) Execute(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (resp cornhubexecutor.Response, err error) {
 	if opts.Alt == "responses/compact" {
 		return resp, statusErr{code: http.StatusNotImplemented, msg: "/responses/compact not supported"}
 	}
@@ -218,7 +216,7 @@ func (e *GeminiCLIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 			return resp, err
 		}
 
-		data, errRead := io.ReadAll(httpResp.Body)
+		data, errRead := helps.ReadAllUpstreamRawResponse(ctx, httpResp.Body)
 		if errClose := httpResp.Body.Close(); errClose != nil {
 			log.Errorf("gemini cli executor: close response body error: %v", errClose)
 		}
@@ -233,7 +231,7 @@ func (e *GeminiCLIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 			reporter.Publish(ctx, helps.ParseGeminiCLIUsage(data))
 			var param any
 			out := sdktranslator.TranslateNonStream(respCtx, to, from, attemptModel, opts.OriginalRequest, payload, data, &param)
-			resp = cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}
+			resp = cornhubexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}
 			return resp, nil
 		}
 
@@ -264,7 +262,7 @@ func (e *GeminiCLIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 }
 
 // ExecuteStream performs a streaming request to the Gemini CLI API.
-func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (_ *cornhubexecutor.StreamResult, err error) {
 	if opts.Alt == "responses/compact" {
 		return nil, statusErr{code: http.StatusNotImplemented, msg: "/responses/compact not supported"}
 	}
@@ -367,7 +365,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 		}
 		helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 		if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-			data, errRead := io.ReadAll(httpResp.Body)
+			data, errRead := helps.ReadAllUpstreamRawResponse(ctx, httpResp.Body)
 			if errClose := httpResp.Body.Close(); errClose != nil {
 				log.Errorf("gemini cli executor: close response body error: %v", errClose)
 			}
@@ -392,7 +390,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 			return nil, err
 		}
 
-		out := make(chan cliproxyexecutor.StreamChunk)
+		out := make(chan cornhubexecutor.StreamChunk)
 		go func(resp *http.Response, reqBody []byte, attemptModel string) {
 			defer close(out)
 			defer func() {
@@ -401,7 +399,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 				}
 			}()
 			if opts.Alt == "" {
-				scanner := bufio.NewScanner(resp.Body)
+				scanner := helps.NewUpstreamRawResponseScanner(ctx, resp.Body)
 				scanner.Buffer(nil, streamScannerBuffer)
 				var param any
 				for scanner.Scan() {
@@ -414,7 +412,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 						segments := sdktranslator.TranslateStream(respCtx, to, from, attemptModel, opts.OriginalRequest, reqBody, bytes.Clone(line), &param)
 						for i := range segments {
 							select {
-							case out <- cliproxyexecutor.StreamChunk{Payload: segments[i]}:
+							case out <- cornhubexecutor.StreamChunk{Payload: segments[i]}:
 							case <-ctx.Done():
 								return
 							}
@@ -425,7 +423,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 				segments := sdktranslator.TranslateStream(respCtx, to, from, attemptModel, opts.OriginalRequest, reqBody, []byte("[DONE]"), &param)
 				for i := range segments {
 					select {
-					case out <- cliproxyexecutor.StreamChunk{Payload: segments[i]}:
+					case out <- cornhubexecutor.StreamChunk{Payload: segments[i]}:
 					case <-ctx.Done():
 						return
 					}
@@ -434,7 +432,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 					helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 					reporter.PublishFailure(ctx, errScan)
 					select {
-					case out <- cliproxyexecutor.StreamChunk{Err: errScan}:
+					case out <- cornhubexecutor.StreamChunk{Err: errScan}:
 					case <-ctx.Done():
 					}
 					return
@@ -443,12 +441,12 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 				return
 			}
 
-			data, errRead := io.ReadAll(resp.Body)
+			data, errRead := helps.ReadAllUpstreamRawResponse(ctx, resp.Body)
 			if errRead != nil {
 				helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 				reporter.PublishFailure(ctx, errRead)
 				select {
-				case out <- cliproxyexecutor.StreamChunk{Err: errRead}:
+				case out <- cornhubexecutor.StreamChunk{Err: errRead}:
 				case <-ctx.Done():
 				}
 				return
@@ -459,7 +457,7 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 			segments := sdktranslator.TranslateStream(respCtx, to, from, attemptModel, opts.OriginalRequest, reqBody, data, &param)
 			for i := range segments {
 				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: segments[i]}:
+				case out <- cornhubexecutor.StreamChunk{Payload: segments[i]}:
 				case <-ctx.Done():
 					return
 				}
@@ -468,14 +466,14 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 			segments = sdktranslator.TranslateStream(respCtx, to, from, attemptModel, opts.OriginalRequest, reqBody, []byte("[DONE]"), &param)
 			for i := range segments {
 				select {
-				case out <- cliproxyexecutor.StreamChunk{Payload: segments[i]}:
+				case out <- cornhubexecutor.StreamChunk{Payload: segments[i]}:
 				case <-ctx.Done():
 					return
 				}
 			}
 		}(httpResp, append([]byte(nil), payload...), attemptModel)
 
-		return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
+		return &cornhubexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
 	}
 
 	if len(lastBody) > 0 {
@@ -489,12 +487,12 @@ func (e *GeminiCLIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 }
 
 // CountTokens counts tokens for the given request using the Gemini CLI API.
-func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cornhubauth.Auth, req cornhubexecutor.Request, opts cornhubexecutor.Options) (cornhubexecutor.Response, error) {
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
 	tokenSource, baseTokenData, err := prepareGeminiCLITokenSource(ctx, e.cfg, auth)
 	if err != nil {
-		return cliproxyexecutor.Response{}, err
+		return cornhubexecutor.Response{}, err
 	}
 
 	from := opts.SourceFormat
@@ -525,7 +523,7 @@ func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.
 
 		payload, err = thinking.ApplyThinking(payload, req.Model, from.String(), to.String(), e.Identifier())
 		if err != nil {
-			return cliproxyexecutor.Response{}, err
+			return cornhubexecutor.Response{}, err
 		}
 
 		payload = deleteJSONField(payload, "project")
@@ -536,7 +534,7 @@ func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.
 
 		tok, errTok := tokenSource.Token()
 		if errTok != nil {
-			return cliproxyexecutor.Response{}, errTok
+			return cornhubexecutor.Response{}, errTok
 		}
 		updateGeminiCLITokenMetadata(auth, baseTokenData, tok)
 
@@ -547,7 +545,7 @@ func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.
 
 		reqHTTP, errReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 		if errReq != nil {
-			return cliproxyexecutor.Response{}, errReq
+			return cornhubexecutor.Response{}, errReq
 		}
 		reqHTTP.Header.Set("Content-Type", "application/json")
 		reqHTTP.Header.Set("Authorization", "Bearer "+tok.AccessToken)
@@ -569,22 +567,22 @@ func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.
 		resp, errDo := httpClient.Do(reqHTTP)
 		if errDo != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errDo)
-			return cliproxyexecutor.Response{}, errDo
+			return cornhubexecutor.Response{}, errDo
 		}
-		data, errRead := io.ReadAll(resp.Body)
+		data, errRead := helps.ReadAllUpstreamRawResponse(ctx, resp.Body)
 		if errClose := resp.Body.Close(); errClose != nil {
 			helps.LogWithRequestID(ctx).Errorf("response body close error: %v", errClose)
 		}
 		helps.RecordAPIResponseMetadata(ctx, e.cfg, resp.StatusCode, resp.Header.Clone())
 		if errRead != nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
-			return cliproxyexecutor.Response{}, errRead
+			return cornhubexecutor.Response{}, errRead
 		}
 		helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			count := gjson.GetBytes(data, "totalTokens").Int()
 			translated := sdktranslator.TranslateTokenCount(respCtx, to, from, count, data)
-			return cliproxyexecutor.Response{Payload: translated, Headers: resp.Header.Clone()}, nil
+			return cornhubexecutor.Response{Payload: translated, Headers: resp.Header.Clone()}, nil
 		}
 		lastStatus = resp.StatusCode
 		lastBody = append([]byte(nil), data...)
@@ -598,18 +596,18 @@ func (e *GeminiCLIExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.
 	if lastStatus == 0 {
 		lastStatus = 429
 	}
-	return cliproxyexecutor.Response{}, newGeminiStatusErr(lastStatus, lastBody)
+	return cornhubexecutor.Response{}, newGeminiStatusErr(lastStatus, lastBody)
 }
 
 // Refresh refreshes the authentication credentials (no-op for Gemini CLI).
-func (e *GeminiCLIExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
+func (e *GeminiCLIExecutor) Refresh(ctx context.Context, auth *cornhubauth.Auth) (*cornhubauth.Auth, error) {
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err
 	}
 	return auth, nil
 }
 
-func prepareGeminiCLITokenSource(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) (oauth2.TokenSource, map[string]any, error) {
+func prepareGeminiCLITokenSource(ctx context.Context, cfg *config.Config, auth *cornhubauth.Auth) (oauth2.TokenSource, map[string]any, error) {
 	metadata := geminiOAuthMetadata(auth)
 	if auth == nil || metadata == nil {
 		return nil, nil, fmt.Errorf("gemini-cli auth metadata missing")
@@ -696,7 +694,7 @@ func prepareGeminiCLITokenSource(ctx context.Context, cfg *config.Config, auth *
 	return oauth2.ReuseTokenSource(currentToken, src), base, nil
 }
 
-func updateGeminiCLITokenMetadata(auth *cliproxyauth.Auth, base map[string]any, tok *oauth2.Token) {
+func updateGeminiCLITokenMetadata(auth *cornhubauth.Auth, base map[string]any, tok *oauth2.Token) {
 	if auth == nil || tok == nil {
 		return
 	}
@@ -754,7 +752,7 @@ func buildGeminiTokenFields(tok *oauth2.Token, merged map[string]any) map[string
 	return fields
 }
 
-func resolveGeminiProjectID(auth *cliproxyauth.Auth) string {
+func resolveGeminiProjectID(auth *cornhubauth.Auth) string {
 	if auth == nil {
 		return ""
 	}
@@ -766,7 +764,7 @@ func resolveGeminiProjectID(auth *cliproxyauth.Auth) string {
 	return strings.TrimSpace(stringValue(auth.Metadata, "project_id"))
 }
 
-func geminiOAuthMetadata(auth *cliproxyauth.Auth) map[string]any {
+func geminiOAuthMetadata(auth *cornhubauth.Auth) map[string]any {
 	if auth == nil {
 		return nil
 	}
@@ -778,7 +776,7 @@ func geminiOAuthMetadata(auth *cliproxyauth.Auth) map[string]any {
 	return auth.Metadata
 }
 
-func newHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
+func newHTTPClient(ctx context.Context, cfg *config.Config, auth *cornhubauth.Auth, timeout time.Duration) *http.Client {
 	return helps.NewProxyAwareHTTPClient(ctx, cfg, auth, timeout)
 }
 

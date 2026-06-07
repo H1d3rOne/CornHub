@@ -10,17 +10,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	sdkconfig "github.com/H1d3rOne/CornHub/v7/sdk/config"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	latestReleaseURL       = "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases/latest"
-	latestReleaseUserAgent = "CLIProxyAPI"
+	latestReleaseURL       = "https://api.github.com/repos/H1d3rOne/CornHub/releases/latest"
+	latestReleaseUserAgent = "CornHub"
 )
 
 func (h *Handler) GetConfig(c *gin.Context) {
@@ -28,7 +32,488 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		c.JSON(200, gin.H{})
 		return
 	}
-	c.JSON(200, new(*h.cfg))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	payload, err := redactedConfigSettingsPayload(h.cfg)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "config_marshal_failed", "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, payload)
+}
+
+func configSettingsPayload(cfg *config.Config) (map[string]any, error) {
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]any)
+	if err = json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	out["host"] = cfg.Host
+	out["port"] = cfg.Port
+	out["remote-management"] = map[string]any{
+		"allow-remote":              cfg.RemoteManagement.AllowRemote,
+		"disable-control-panel":     cfg.RemoteManagement.DisableControlPanel,
+		"disable-auto-update-panel": cfg.RemoteManagement.DisableAutoUpdatePanel,
+		"panel-github-repository":   cfg.RemoteManagement.PanelGitHubRepository,
+	}
+	return out, nil
+}
+
+func redactedConfigSettingsPayload(cfg *config.Config) (map[string]any, error) {
+	out, err := configSettingsPayload(cfg)
+	if err != nil {
+		return nil, err
+	}
+	redacted, ok := redactGenericConfigSecrets(out).(map[string]any)
+	if ok {
+		out = redacted
+	}
+	redactShadowReplayRouteHeaders(out)
+	return out, nil
+}
+
+func redactShadowReplayRouteHeaders(out map[string]any) {
+	security, ok := out["security"].(map[string]any)
+	if !ok {
+		return
+	}
+	shadowReplay, ok := security["shadow-replay"].(map[string]any)
+	if !ok {
+		return
+	}
+	routes, ok := shadowReplay["routes"].([]any)
+	if !ok {
+		return
+	}
+	for _, item := range routes {
+		route, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		headers, ok := route["headers"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for name := range headers {
+			headers[name] = redact.Mask
+		}
+	}
+}
+
+var configPatchAllowedKeys = map[string]struct{}{
+	"host":                                {},
+	"port":                                {},
+	"tls":                                 {},
+	"remote-management":                   {},
+	"debug":                               {},
+	"pprof":                               {},
+	"commercial-mode":                     {},
+	"logging-to-file":                     {},
+	"logs-max-total-size-mb":              {},
+	"error-logs-max-files":                {},
+	"usage-statistics-enabled":            {},
+	"redis-usage-queue-retention-seconds": {},
+	"disable-cooling":                     {},
+	"request-retry":                       {},
+	"max-retry-credentials":               {},
+	"max-retry-interval":                  {},
+	"routing":                             {},
+	"ws-auth":                             {},
+	"antigravity-signature-cache-enabled": {},
+	"antigravity-signature-bypass-strict": {},
+	"proxy-url":                           {},
+	"proxy-pool":                          {},
+	"disable-image-generation":            {},
+	"gpt-image-2-base-model":              {},
+	"enable-gemini-cli-endpoint":          {},
+	"force-model-prefix":                  {},
+	"request-log":                         {},
+	"passthrough-headers":                 {},
+	"streaming":                           {},
+	"security":                            {},
+	"nonstream-keepalive-interval":        {},
+	"codex-header-defaults":               {},
+	"claude-header-defaults":              {},
+	"oauth-excluded-models":               {},
+	"oauth-model-alias":                   {},
+	"payload":                             {},
+}
+
+// PutConfig applies a partial, allowlisted config update from the Settings UI.
+// Raw config.yaml editing stays available through PutConfigYAML.
+func (h *Handler) PutConfig(c *gin.Context) {
+	if h == nil || h.cfg == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		return
+	}
+	var patch map[string]json.RawMessage
+	dec := json.NewDecoder(c.Request.Body)
+	if err := dec.Decode(&patch); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body", "message": err.Error()})
+		return
+	}
+	if len(patch) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "empty patch"})
+		return
+	}
+	for key := range patch {
+		if _, ok := configPatchAllowedKeys[key]; !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported config field", "field": key})
+			return
+		}
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	merged, err := configSettingsPayload(h.cfg)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "config_marshal_failed", "message": err.Error()})
+		return
+	}
+	remoteManagement := h.cfg.RemoteManagement
+	securityConfig := h.cfg.Security
+	for key, raw := range patch {
+		if key == "remote-management" {
+			if errApply := applyRemoteManagementPatch(&remoteManagement, raw); errApply != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid remote-management", "message": errApply.Error()})
+				return
+			}
+			delete(patch, key)
+			continue
+		}
+		if key == "security" {
+			if errApply := applySecurityPatch(&securityConfig, raw); errApply != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid security", "message": errApply.Error()})
+				return
+			}
+			delete(patch, key)
+			continue
+		}
+		var value any
+		if errUnmarshal := json.Unmarshal(raw, &value); errUnmarshal != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config field", "field": key, "message": errUnmarshal.Error()})
+			return
+		}
+		mergeConfigJSONValue(merged, key, value)
+	}
+
+	data, err := json.Marshal(merged)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "config_marshal_failed", "message": err.Error()})
+		return
+	}
+	updated := *h.cfg
+	if err = json.Unmarshal(data, &updated); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config", "message": err.Error()})
+		return
+	}
+	updated.Host = h.cfg.Host
+	updated.Port = h.cfg.Port
+	updated.RemoteManagement = remoteManagement
+	updated.Security = securityConfig
+	if raw, ok := patch["host"]; ok {
+		if err = json.Unmarshal(raw, &updated.Host); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid host", "message": err.Error()})
+			return
+		}
+	}
+	if raw, ok := patch["port"]; ok {
+		if err = json.Unmarshal(raw, &updated.Port); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid port", "message": err.Error()})
+			return
+		}
+	}
+	if _, ok := patch["proxy-pool"]; ok {
+		proxyPool, errNormalize := normalizeProxyPoolEntries(updated.ProxyPool)
+		if errNormalize != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid proxy-pool", "message": errNormalize.Error()})
+			return
+		}
+		updated.ProxyPool = proxyPool
+	}
+	updated.SanitizeProxyPool()
+	updated.SanitizeSecurityConfig()
+	if err = validateConfigSettings(&updated); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config", "message": err.Error()})
+		return
+	}
+	*h.cfg = updated
+	if h.traffic != nil {
+		h.traffic.SetConfig(trafficRuntimeConfigFromConfig(h.cfg), h.logDir)
+		h.traffic.SetDetection(h.cfg.Traffic.Detection.Enabled, h.cfg.Traffic.Detection.Rules)
+	}
+	if !h.persistLocked(c) {
+		return
+	}
+}
+
+func trafficRuntimeConfigFromConfig(cfg *config.Config) traffic.Config {
+	if cfg == nil {
+		return traffic.Config{}
+	}
+	keys := make([]traffic.RelayPublicKey, 0, len(cfg.Security.Relay.PublicKeys))
+	for _, key := range cfg.Security.Relay.PublicKeys {
+		keys = append(keys, traffic.RelayPublicKey{KeyID: key.KeyID, PublicKey: key.PublicKey})
+	}
+	return traffic.Config{
+		Enabled:       cfg.Traffic.Enabled,
+		MaxEntries:    cfg.Traffic.MaxEntries,
+		PersistToDisk: cfg.Traffic.PersistToDisk,
+		Rules:         cfg.Traffic.Rules,
+		SecurityMode:  cfg.Security.Mode,
+		RelayVerification: traffic.RelayVerificationConfig{
+			Required:            cfg.Security.Relay.Required,
+			MaxClockSkewSeconds: cfg.Security.Relay.MaxClockSkewSeconds,
+			NonceWindowSeconds:  cfg.Security.Relay.NonceWindowSeconds,
+			PublicKeys:          keys,
+		},
+		ShadowReplay: traffic.ShadowReplayConfig{
+			Enabled:         cfg.Security.ShadowReplay.Enabled,
+			CaptureEvidence: cfg.Security.ShadowReplay.CaptureEvidence,
+			PersistResults:  cfg.Security.ShadowReplay.PersistResults,
+			ResultPath:      cfg.Security.ShadowReplay.ResultPath,
+			PersistEvidence: cfg.Security.ShadowReplay.PersistEvidence,
+			EvidencePath:    cfg.Security.ShadowReplay.EvidencePath,
+			EvidenceKey:     cfg.Security.ShadowReplay.EvidenceKeyMaterial(),
+			AsyncWorkers:    cfg.Security.ShadowReplay.AsyncWorkers,
+			Routes:          cfg.Security.ShadowReplay.HTTPRoutes(),
+			Transport:       egress.WrapRoundTripper(nil, managementShadowReplayEgressOptions(cfg)),
+		},
+	}
+}
+
+func managementShadowReplayEgressOptions(cfg *config.Config) egress.EvalOptions {
+	routes := cfg.Security.ShadowReplay.HTTPRoutes()
+	opts := egress.ProviderEvalOptions(cfg, nil, egress.TargetKindProviderCall)
+	opts.ProviderID = "shadow_replay"
+	opts.AllowedHosts = append(opts.AllowedHosts, provenance.ShadowReplayHTTPRouteHosts(routes)...)
+	return opts
+}
+
+func mergeConfigJSONValue(dst map[string]any, key string, value any) {
+	valueMap, valueIsMap := value.(map[string]any)
+	if current, ok := dst[key].(map[string]any); ok && valueIsMap {
+		for nestedKey, nestedValue := range valueMap {
+			mergeConfigJSONValue(current, nestedKey, nestedValue)
+		}
+		return
+	}
+	dst[key] = value
+}
+
+func applyRemoteManagementPatch(rm *config.RemoteManagement, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		switch key {
+		case "allow-remote":
+			if err := json.Unmarshal(value, &rm.AllowRemote); err != nil {
+				return err
+			}
+		case "disable-control-panel":
+			if err := json.Unmarshal(value, &rm.DisableControlPanel); err != nil {
+				return err
+			}
+		case "disable-auto-update-panel":
+			if err := json.Unmarshal(value, &rm.DisableAutoUpdatePanel); err != nil {
+				return err
+			}
+		case "panel-github-repository":
+			if err := json.Unmarshal(value, &rm.PanelGitHubRepository); err != nil {
+				return err
+			}
+		case "secret-key":
+			return fmt.Errorf("secret-key is not editable from structured settings")
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+	}
+	return nil
+}
+
+func applySecurityPatch(sec *config.SecurityConfig, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		switch key {
+		case "host-probe":
+			if err := applyHostProbePatch(&sec.HostProbe, value); err != nil {
+				return fmt.Errorf("host-probe: %w", err)
+			}
+		case "alerts":
+			if err := applySecurityAlertsPatch(&sec.Alerts, value); err != nil {
+				return fmt.Errorf("alerts: %w", err)
+			}
+		case "management":
+			if err := applySecurityManagementPatch(&sec.Management, value); err != nil {
+				return fmt.Errorf("management: %w", err)
+			}
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+	}
+	return nil
+}
+
+func applySecurityManagementPatch(management *config.SecurityManagementConfig, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		var err error
+		switch key {
+		case "api-call-mode":
+			err = json.Unmarshal(value, &management.APICallMode)
+		case "api-call-max-response-bytes":
+			err = json.Unmarshal(value, &management.APICallMaxResponseBytes)
+		case "allow-raw-config-export":
+			err = json.Unmarshal(value, &management.AllowRawConfigExport)
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func applyHostProbePatch(probe *config.SecurityHostProbeConfig, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		var err error
+		switch key {
+		case "enabled":
+			err = json.Unmarshal(value, &probe.Enabled)
+		case "interval-seconds":
+			err = json.Unmarshal(value, &probe.IntervalSeconds)
+		case "command-timeout-seconds":
+			err = json.Unmarshal(value, &probe.CommandTimeoutSeconds)
+		case "deny-private-network":
+			err = json.Unmarshal(value, &probe.DenyPrivateNetwork)
+		case "deny-metadata":
+			err = json.Unmarshal(value, &probe.DenyMetadata)
+		case "deny-unregistered":
+			err = json.Unmarshal(value, &probe.DenyUnregistered)
+		case "allowed-hosts":
+			err = json.Unmarshal(value, &probe.AllowedHosts)
+		case "allowed-processes":
+			err = json.Unmarshal(value, &probe.AllowedProcesses)
+		case "high-risk-processes":
+			err = json.Unmarshal(value, &probe.HighRiskProcesses)
+		case "inspect-process-args":
+			err = json.Unmarshal(value, &probe.InspectProcessArgs)
+		case "alert-sound":
+			err = json.Unmarshal(value, &probe.AlertSound)
+		case "alert-sound-cooldown-seconds":
+			err = json.Unmarshal(value, &probe.AlertSoundCooldownSeconds)
+		case "max-events":
+			err = json.Unmarshal(value, &probe.MaxEvents)
+		case "dedupe-seconds":
+			err = json.Unmarshal(value, &probe.DedupeSeconds)
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func applySecurityAlertsPatch(alerts *config.SecurityAlertsConfig, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		var err error
+		switch key {
+		case "max-events":
+			err = json.Unmarshal(value, &alerts.MaxEvents)
+		case "webhook":
+			err = applySecurityAlertWebhookPatch(&alerts.Webhook, value)
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func applySecurityAlertWebhookPatch(webhook *config.SecurityAlertWebhookConfig, raw json.RawMessage) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		return err
+	}
+	for key, value := range patch {
+		var err error
+		switch key {
+		case "enabled":
+			err = json.Unmarshal(value, &webhook.Enabled)
+		case "url":
+			err = json.Unmarshal(value, &webhook.URL)
+		case "cooldown-seconds":
+			err = json.Unmarshal(value, &webhook.CooldownSeconds)
+		default:
+			return fmt.Errorf("unsupported field %q", key)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func validateConfigSettings(cfg *config.Config) error {
+	if cfg.Port < 0 || cfg.Port > 65535 {
+		return fmt.Errorf("port must be between 0 and 65535")
+	}
+	if cfg.LogsMaxTotalSizeMB < 0 {
+		return fmt.Errorf("logs-max-total-size-mb must be >= 0")
+	}
+	if cfg.ErrorLogsMaxFiles < 0 {
+		return fmt.Errorf("error-logs-max-files must be >= 0")
+	}
+	if cfg.RedisUsageQueueRetentionSeconds < 0 {
+		return fmt.Errorf("redis-usage-queue-retention-seconds must be >= 0")
+	}
+	if cfg.RequestRetry < 0 {
+		return fmt.Errorf("request-retry must be >= 0")
+	}
+	if cfg.MaxRetryCredentials < 0 {
+		return fmt.Errorf("max-retry-credentials must be >= 0")
+	}
+	if cfg.MaxRetryInterval < 0 {
+		return fmt.Errorf("max-retry-interval must be >= 0")
+	}
+	if cfg.NonStreamKeepAliveInterval < 0 {
+		return fmt.Errorf("nonstream-keepalive-interval must be >= 0")
+	}
+	if cfg.Streaming.KeepAliveSeconds < 0 {
+		return fmt.Errorf("streaming.keepalive-seconds must be >= 0")
+	}
+	if cfg.Streaming.BootstrapRetries < 0 {
+		return fmt.Errorf("streaming.bootstrap-retries must be >= 0")
+	}
+	if _, ok := normalizeRoutingStrategy(cfg.Routing.Strategy); !ok {
+		return fmt.Errorf("invalid routing.strategy")
+	}
+	return nil
 }
 
 type releaseInfo struct {
@@ -47,6 +532,7 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 		sdkCfg := &sdkconfig.SDKConfig{ProxyURL: proxyURL}
 		util.SetProxy(sdkCfg, client)
 	}
+	client.Transport = egress.WrapRoundTripper(client.Transport, h.latestReleaseEgressOptions())
 
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, latestReleaseURL, nil)
 	if err != nil {
@@ -89,6 +575,37 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"latest-version": version})
+}
+
+func (h *Handler) latestReleaseEgressOptions() egress.EvalOptions {
+	var cfg *config.Config
+	if h != nil {
+		cfg = h.cfg
+	}
+	mode := egress.ModeMonitor
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.Security.Mode), "enforce") {
+		mode = egress.ModeEnforce
+	}
+	opts := egress.EvalOptions{
+		Mode:           mode,
+		TargetKind:     egress.TargetKindManagementAPICall,
+		ProviderID:     "management_latest_release",
+		AllowedHosts:   []string{"api.github.com"},
+		AllowedSchemes: []string{"https"},
+		DenyPrivateNetwork: cfg != nil &&
+			cfg.Security.Egress.DenyPrivateNetwork,
+		DenyMetadata: cfg != nil && cfg.Security.Egress.DenyMetadata,
+		DenyUnregistered: cfg != nil &&
+			cfg.Security.Egress.DenyUnregistered,
+	}
+	if cfg != nil {
+		opts.AllowedHosts = append(opts.AllowedHosts, cfg.Security.Egress.AllowedHosts...)
+		if len(cfg.Security.Egress.AllowedSchemes) > 0 {
+			opts.AllowedSchemes = cfg.Security.Egress.AllowedSchemes
+		}
+		opts.ProxyURL, opts.ProxyRef, opts.ViaProxy = egress.ProviderProxyInfo(cfg, nil)
+	}
+	return opts
 }
 
 func WriteConfig(path string, data []byte) error {
@@ -159,12 +676,26 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		return
 	}
 	h.cfg = newCfg
+	if h.traffic != nil {
+		h.traffic.SetConfig(trafficRuntimeConfigFromConfig(h.cfg), h.logDir)
+		h.traffic.SetDetection(h.cfg.Traffic.Detection.Enabled, h.cfg.Traffic.Detection.Rules)
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "changed": []string{"config"}})
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
 // It preserves comments and original formatting/styles.
 func (h *Handler) GetConfigYAML(c *gin.Context) {
+	if h != nil && h.cfg != nil {
+		h.mu.Lock()
+		enforce := strings.EqualFold(strings.TrimSpace(h.cfg.Security.Mode), "enforce")
+		allowed := h.cfg.Security.Management.AllowRawConfigExport
+		h.mu.Unlock()
+		if enforce && !allowed {
+			c.JSON(http.StatusForbidden, gin.H{"error": "raw_config_export_disabled", "message": "raw config export is disabled while security.mode=enforce"})
+			return
+		}
+	}
 	data, err := os.ReadFile(h.configFilePath)
 	if err != nil {
 		if os.IsNotExist(err) {

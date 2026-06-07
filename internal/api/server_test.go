@@ -10,14 +10,15 @@ import (
 	"testing"
 	"time"
 
+	proxyconfig "github.com/H1d3rOne/CornHub/v7/internal/config"
+	internallogging "github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/redisqueue"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	sdkaccess "github.com/H1d3rOne/CornHub/v7/sdk/access"
+	sdkconfig "github.com/H1d3rOne/CornHub/v7/sdk/config"
+	"github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	gin "github.com/gin-gonic/gin"
-	proxyconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	sdkaccess "github.com/router-for-me/CLIProxyAPI/v7/sdk/access"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -79,6 +80,42 @@ func TestHealthz(t *testing.T) {
 			t.Fatalf("expected empty body for HEAD request, got %q", rr.Body.String())
 		}
 	})
+}
+
+func TestShadowReplayConfigUsesEgressTransport(t *testing.T) {
+	runtimeConfig := shadowReplayConfig(&proxyconfig.Config{
+		Security: proxyconfig.SecurityConfig{
+			Mode: "enforce",
+			Egress: proxyconfig.SecurityEgressConfig{
+				DenyUnregistered: true,
+				AllowedSchemes:   []string{"https"},
+			},
+			ShadowReplay: proxyconfig.SecurityShadowReplayConfig{
+				Enabled: true,
+				Routes: []proxyconfig.SecurityShadowReplayRouteConfig{{
+					Route:   "direct_provider",
+					BaseURL: "https://direct.example.test",
+				}},
+			},
+		},
+	})
+	wrapped, ok := runtimeConfig.Transport.(*egress.RoundTripper)
+	if !ok {
+		t.Fatalf("shadow replay transport type = %T, want *egress.RoundTripper", runtimeConfig.Transport)
+	}
+	if wrapped.Options.ProviderID != "shadow_replay" || wrapped.Options.TargetKind != egress.TargetKindProviderCall {
+		t.Fatalf("unexpected egress options: %#v", wrapped.Options)
+	}
+	foundRouteHost := false
+	for _, host := range wrapped.Options.AllowedHosts {
+		if host == "direct.example.test" {
+			foundRouteHost = true
+			break
+		}
+	}
+	if !foundRouteHost {
+		t.Fatalf("shadow replay route host missing from egress allowlist: %#v", wrapped.Options.AllowedHosts)
+	}
 }
 
 func TestManagementUsageRequiresManagementAuthAndPopsArray(t *testing.T) {
@@ -167,6 +204,96 @@ func TestHomeEnabledHidesManagementEndpointsAndControlPanel(t *testing.T) {
 			t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusNotFound, rr.Body.String())
 		}
 	})
+}
+
+func TestManagementControlPanelServesEmbeddedPanelByDefault(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
+
+	server := newTestServer(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/management.html", nil)
+	rr := httptest.NewRecorder()
+	server.engine.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	body := rr.Body.String()
+	for _, want := range []string{"CornHub - Management", "Proxy Pool", "api('/config')"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("embedded management panel body missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"/v0/management/proxy-pool", "api('/proxy-pool')"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("embedded management panel body still contains stale proxy pool endpoint %q", forbidden)
+		}
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestManagementControlPanelServesCommonAliases(t *testing.T) {
+	t.Setenv("MANAGEMENT_STATIC_PATH", "")
+
+	server := newTestServer(t)
+
+	for _, path := range []string{"/management", "/management/", "/admin", "/dashboard", "/ui"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			rr := httptest.NewRecorder()
+			server.engine.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+			}
+			if !strings.Contains(rr.Body.String(), "CornHub - Management") {
+				t.Fatalf("management alias %s did not serve the control panel", path)
+			}
+		})
+	}
+}
+
+func TestManagementControlPanelServesStaticGatewayPanel(t *testing.T) {
+	staticDir := t.TempDir()
+	panelPath := filepath.Join(staticDir, "management.html")
+	panel := `<!doctype html><html><head><title>CornHub - Management</title></head><body>Management Console Runtime Overview Total Tokens Test Key /usage-summary /api-call</body></html>`
+	if errWrite := os.WriteFile(panelPath, []byte(panel), 0644); errWrite != nil {
+		t.Fatalf("write management panel fixture: %v", errWrite)
+	}
+	t.Setenv("MANAGEMENT_STATIC_PATH", panelPath)
+
+	server := newTestServer(t)
+
+	req := httptest.NewRequest(http.MethodGet, "/management.html", nil)
+	rr := httptest.NewRecorder()
+	server.engine.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+
+	body := rr.Body.String()
+	for _, want := range []string{
+		"CornHub - Management",
+		"Runtime Overview",
+		"Total Tokens",
+		"/usage-summary",
+		"Test Key",
+		"/api-call",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("management panel body missing %q", want)
+		}
+	}
+
+	lowerBody := strings.ToLower(body)
+	for _, forbidden := range []string{"oauth", "quota", "auth file", "auth files"} {
+		if strings.Contains(lowerBody, forbidden) {
+			t.Fatalf("management panel body still contains removed module text %q", forbidden)
+		}
+	}
 }
 
 func TestAmpProviderModelRoutes(t *testing.T) {
@@ -465,7 +592,7 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 	if errCache != nil {
 		t.Fatalf("failed to resolve user cache dir: %v", errCache)
 	}
-	cacheLogsDir := filepath.Join(cacheDir, "cli-proxy-api", "logs")
+	cacheLogsDir := filepath.Join(cacheDir, "cornhub", "logs")
 	cacheEntries, errReadCacheDir := os.ReadDir(cacheLogsDir)
 	if errReadCacheDir != nil {
 		t.Fatalf("failed to read cache logs dir %s: %v", cacheLogsDir, errReadCacheDir)

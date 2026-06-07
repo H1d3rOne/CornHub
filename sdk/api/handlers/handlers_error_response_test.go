@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/interfaces"
+	sdkconfig "github.com/H1d3rOne/CornHub/v7/sdk/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
 
 func TestWriteErrorResponse_AddonHeadersDisabledByDefault(t *testing.T) {

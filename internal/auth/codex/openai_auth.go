@@ -14,8 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/internal/auth/authegress"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -53,7 +54,7 @@ func NewCodexAuthWithProxyURL(cfg *config.Config, proxyURL string) *CodexAuth {
 	}
 	sdkCfg.ProxyURL = effectiveProxyURL
 	return &CodexAuth{
-		httpClient: util.SetProxy(&sdkCfg, &http.Client{}),
+		httpClient: authegress.WrapClient(util.SetProxy(&sdkCfg, &http.Client{}), cfg, "codex_auth", effectiveProxyURL),
 	}
 }
 

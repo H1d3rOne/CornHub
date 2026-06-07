@@ -1,4 +1,4 @@
-// Package handlers provides core API handler functionality for the CLI Proxy API server.
+// Package handlers provides core API handler functionality for the CornHub server.
 // It includes common types, client management, load balancing, and error handling
 // shared across all API endpoint handlers (OpenAI, Claude, Gemini).
 package handlers
@@ -13,15 +13,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/interfaces"
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	"github.com/H1d3rOne/CornHub/v7/internal/thinking"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/sdk/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	coreexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"golang.org/x/net/context"
 )
 
@@ -231,6 +233,63 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	return meta
 }
 
+func recordProvenanceRouteBinding(ctx context.Context, providers []string, requestedModel, resolvedModel string) {
+	ginCtx := ginContextFromExecutionContext(ctx)
+	if ginCtx == nil {
+		return
+	}
+	update := provenance.Binding{
+		RequestedModel:     requestedModel,
+		ResolvedModel:      resolvedModel,
+		ProviderCandidates: append([]string(nil), providers...),
+	}
+	if len(providers) == 1 {
+		update.Provider = providers[0]
+	}
+	current := provenance.Binding{}
+	if value, exists := ginCtx.Get(provenance.BindingGinKey); exists {
+		current = provenance.BindingFromValue(value)
+	}
+	ginCtx.Set(provenance.BindingGinKey, provenance.MergeBinding(current, update))
+}
+
+func attachProvenanceSelectedAuthCallback(ctx context.Context, meta map[string]any, providers []string) {
+	if meta == nil {
+		return
+	}
+	ginCtx := ginContextFromExecutionContext(ctx)
+	existing, _ := meta[coreexecutor.SelectedAuthCallbackMetadataKey].(func(string))
+	if ginCtx == nil && existing == nil {
+		return
+	}
+	meta[coreexecutor.SelectedAuthCallbackMetadataKey] = func(authID string) {
+		if ginCtx != nil {
+			update := provenance.Binding{
+				SelectedAuthHash: provenance.AuthBindingHash(authID),
+			}
+			if len(providers) == 1 {
+				update.Provider = providers[0]
+			}
+			current := provenance.Binding{}
+			if value, exists := ginCtx.Get(provenance.BindingGinKey); exists {
+				current = provenance.BindingFromValue(value)
+			}
+			ginCtx.Set(provenance.BindingGinKey, provenance.MergeBinding(current, update))
+		}
+		if existing != nil {
+			existing(authID)
+		}
+	}
+}
+
+func ginContextFromExecutionContext(ctx context.Context) *gin.Context {
+	if ctx == nil {
+		return nil
+	}
+	ginCtx, _ := ctx.Value("gin").(*gin.Context)
+	return ginCtx
+}
+
 func setReasoningEffortMetadata(meta map[string]any, handlerType, model string, rawJSON []byte) {
 	if meta == nil {
 		return
@@ -313,6 +372,12 @@ type BaseAPIHandler struct {
 
 	// Cfg holds the current application configuration.
 	Cfg *config.SDKConfig
+
+	// FullConfig holds server-side policy settings when handlers run inside the gateway.
+	FullConfig *config.Config
+
+	// TrafficManager is the gateway traffic/guard manager used by upgraded protocols.
+	TrafficManager *traffic.Manager
 }
 
 // NewBaseAPIHandlers creates a new API handlers instance.
@@ -331,6 +396,13 @@ func NewBaseAPIHandlers(cfg *config.SDKConfig, authManager *coreauth.Manager) *B
 	}
 }
 
+// NewBaseAPIHandlersWithConfig creates handlers with the full server config.
+func NewBaseAPIHandlersWithConfig(cfg *config.Config, authManager *coreauth.Manager) *BaseAPIHandler {
+	h := NewBaseAPIHandlers(nil, authManager)
+	h.UpdateConfig(cfg)
+	return h
+}
+
 // UpdateClients updates the handlers' client list and configuration.
 // This method is called when the configuration or authentication tokens change.
 //
@@ -338,6 +410,16 @@ func NewBaseAPIHandlers(cfg *config.SDKConfig, authManager *coreauth.Manager) *B
 //   - clients: The new slice of AI service clients
 //   - cfg: The new application configuration
 func (h *BaseAPIHandler) UpdateClients(cfg *config.SDKConfig) { h.Cfg = cfg }
+
+// UpdateConfig updates the handlers with full server config for policy-aware paths.
+func (h *BaseAPIHandler) UpdateConfig(cfg *config.Config) {
+	h.FullConfig = cfg
+	if cfg == nil {
+		h.Cfg = nil
+		return
+	}
+	h.Cfg = &cfg.SDKConfig
+}
 
 // GetAlt extracts the 'alt' parameter from the request query string.
 // It checks both 'alt' and '$alt' parameters and returns the appropriate value.
@@ -412,6 +494,32 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 	}
 	newCtx = logging.WithResponseStatusHolder(newCtx)
 	newCtx = logging.WithResponseHeadersHolder(newCtx)
+	upstreamRecorder := provenance.UpstreamResponseDigestRecorder(requestCtx)
+	if upstreamRecorder == nil && c != nil {
+		if value, exists := c.Get(provenance.UpstreamResponseDigestGinKey); exists {
+			upstreamRecorder = provenance.UpstreamResponseDigestRecorderFromValue(value)
+		}
+	}
+	if upstreamRecorder == nil {
+		upstreamRecorder = provenance.NewDigestRecorder()
+	}
+	newCtx = provenance.WithUpstreamResponseDigestRecorder(newCtx, upstreamRecorder)
+	if c != nil {
+		c.Set(provenance.UpstreamResponseDigestGinKey, upstreamRecorder)
+	}
+	upstreamRawRecorder := provenance.UpstreamRawResponseDigestRecorder(requestCtx)
+	if upstreamRawRecorder == nil && c != nil {
+		if value, exists := c.Get(provenance.UpstreamRawResponseDigestGinKey); exists {
+			upstreamRawRecorder = provenance.UpstreamRawResponseDigestRecorderFromValue(value)
+		}
+	}
+	if upstreamRawRecorder == nil {
+		upstreamRawRecorder = provenance.NewDigestRecorder()
+	}
+	newCtx = provenance.WithUpstreamRawResponseDigestRecorder(newCtx, upstreamRawRecorder)
+	if c != nil {
+		c.Set(provenance.UpstreamRawResponseDigestGinKey, upstreamRawRecorder)
+	}
 
 	cancelCtx := newCtx
 	if requestCtx != nil && requestCtx != parentCtx {
@@ -559,8 +667,10 @@ func (h *BaseAPIHandler) executeWithAuthManager(ctx context.Context, handlerType
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
+	recordProvenanceRouteBinding(ctx, providers, modelName, normalizedModel)
 	reqMeta := requestExecutionMetadata(ctx)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = modelName
+	attachProvenanceSelectedAuthCallback(ctx, reqMeta, providers)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	payload := rawJSON
 	if len(payload) == 0 {
@@ -608,8 +718,10 @@ func (h *BaseAPIHandler) ExecuteCountWithAuthManager(ctx context.Context, handle
 	if errMsg != nil {
 		return nil, nil, errMsg
 	}
+	recordProvenanceRouteBinding(ctx, providers, modelName, normalizedModel)
 	reqMeta := requestExecutionMetadata(ctx)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = modelName
+	attachProvenanceSelectedAuthCallback(ctx, reqMeta, providers)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	payload := rawJSON
 	if len(payload) == 0 {
@@ -670,8 +782,10 @@ func (h *BaseAPIHandler) executeStreamWithAuthManager(ctx context.Context, handl
 		close(errChan)
 		return nil, nil, errChan
 	}
+	recordProvenanceRouteBinding(ctx, providers, modelName, normalizedModel)
 	reqMeta := requestExecutionMetadata(ctx)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = modelName
+	attachProvenanceSelectedAuthCallback(ctx, reqMeta, providers)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	payload := rawJSON
 	if len(payload) == 0 {

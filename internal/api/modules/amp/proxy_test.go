@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
 )
 
 // Helper: compress data with gzip
@@ -46,11 +48,67 @@ func TestCreateReverseProxy_ValidURL(t *testing.T) {
 	}
 }
 
+func TestCreateReverseProxyWithConfigEnforcesAmpEgress(t *testing.T) {
+	proxy, err := createReverseProxyWithConfig("https://amp.example.test", NewStaticSecretSource("key"), &config.Config{
+		Security: config.SecurityConfig{
+			Mode: "enforce",
+			Egress: config.SecurityEgressConfig{
+				DenyUnregistered: true,
+				AllowedSchemes:   []string{"https"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("createReverseProxyWithConfig returned error: %v", err)
+	}
+	wrapped, ok := proxy.Transport.(*egress.RoundTripper)
+	if !ok {
+		t.Fatalf("proxy transport type = %T, want *egress.RoundTripper", proxy.Transport)
+	}
+	base := &countingRoundTripper{response: &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}}
+	wrapped.Base = base
+
+	allowedReq := httptest.NewRequest(http.MethodGet, "https://amp.example.test/api/user", nil)
+	resp, errAllowed := proxy.Transport.RoundTrip(allowedReq)
+	if errAllowed != nil {
+		t.Fatalf("allowed amp upstream request returned error: %v", errAllowed)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if base.hits != 1 {
+		t.Fatalf("allowed amp upstream request did not hit underlying transport, hits=%d", base.hits)
+	}
+
+	deniedReq := httptest.NewRequest(http.MethodGet, "https://evil.example.test/api/user", nil)
+	_, errDenied := proxy.Transport.RoundTrip(deniedReq)
+	var denied egress.DeniedError
+	if !errors.As(errDenied, &denied) {
+		t.Fatalf("expected egress DeniedError, got %v", errDenied)
+	}
+	if base.hits != 1 {
+		t.Fatalf("denied amp egress hit underlying transport, hits=%d", base.hits)
+	}
+}
+
 func TestCreateReverseProxy_InvalidURL(t *testing.T) {
 	_, err := createReverseProxy("://invalid", NewStaticSecretSource("key"))
 	if err == nil {
 		t.Fatal("expected error for invalid URL")
 	}
+}
+
+type countingRoundTripper struct {
+	hits     int
+	response *http.Response
+}
+
+func (t *countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	t.hits++
+	if t.response != nil {
+		return t.response, nil
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 }
 
 func TestModifyResponse_GzipScenarios(t *testing.T) {

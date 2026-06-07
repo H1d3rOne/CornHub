@@ -3,10 +3,11 @@ package management
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 // Generic helpers for list[string]
@@ -46,7 +47,7 @@ func (h *Handler) patchStringList(c *gin.Context, target *[]string, after func()
 		return
 	}
 	if body.Index != nil && body.Value != nil && *body.Index >= 0 && *body.Index < len(*target) {
-		(*target)[*body.Index] = *body.Value
+		(*target)[*body.Index] = preserveRedactedSecret(*body.Value, (*target)[*body.Index])
 		if after != nil {
 			after()
 		}
@@ -105,17 +106,22 @@ func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after f
 }
 
 // api-keys
-func (h *Handler) GetAPIKeys(c *gin.Context) { c.JSON(200, gin.H{"api-keys": h.cfg.APIKeys}) }
+func (h *Handler) GetAPIKeys(c *gin.Context) {
+	c.JSON(200, gin.H{
+		"api-keys":             redactedSecretList(h.cfg.APIKeys),
+		"api-key-fingerprints": secretFingerprints(h.cfg.APIKeys),
+	})
+}
 func (h *Handler) PutAPIKeys(c *gin.Context) {
 	h.putStringList(c, func(v []string) {
-		h.cfg.APIKeys = append([]string(nil), v...)
-	}, nil)
+		h.cfg.APIKeys = preserveRedactedSecretList(v, h.cfg.APIKeys)
+	}, h.refreshAccessProviders)
 }
 func (h *Handler) PatchAPIKeys(c *gin.Context) {
-	h.patchStringList(c, &h.cfg.APIKeys, func() {})
+	h.patchStringList(c, &h.cfg.APIKeys, h.refreshAccessProviders)
 }
 func (h *Handler) DeleteAPIKeys(c *gin.Context) {
-	h.deleteFromStringList(c, &h.cfg.APIKeys, func() {})
+	h.deleteFromStringList(c, &h.cfg.APIKeys, h.refreshAccessProviders)
 }
 
 // gemini-api-key: []GeminiKey
@@ -141,6 +147,7 @@ func (h *Handler) PutGeminiKeys(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	preserveGeminiKeySecrets(arr, h.cfg.GeminiKey)
 	h.cfg.GeminiKey = append([]config.GeminiKey(nil), arr...)
 	h.cfg.SanitizeGeminiKeys()
 	h.persistLocked(c)
@@ -195,7 +202,7 @@ func (h *Handler) PatchGeminiKey(c *gin.Context) {
 			h.persistLocked(c)
 			return
 		}
-		entry.APIKey = trimmed
+		entry.APIKey = preserveRedactedSecret(trimmed, entry.APIKey)
 	}
 	if body.Value.Prefix != nil {
 		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
@@ -301,6 +308,7 @@ func (h *Handler) PutClaudeKeys(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	preserveClaudeKeySecrets(arr, h.cfg.ClaudeKey)
 	h.cfg.ClaudeKey = arr
 	h.cfg.SanitizeClaudeKeys()
 	h.persistLocked(c)
@@ -347,7 +355,7 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 
 	entry := h.cfg.ClaudeKey[targetIndex]
 	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
+		entry.APIKey = preserveRedactedSecret(*body.Value.APIKey, entry.APIKey)
 	}
 	if body.Value.Prefix != nil {
 		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
@@ -447,6 +455,9 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 		}
 		arr = obj.Items
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	preserveOpenAICompatibilitySecrets(arr, h.cfg.OpenAICompatibility)
 	filtered := make([]config.OpenAICompatibility, 0, len(arr))
 	for i := range arr {
 		normalizeOpenAICompatibilityEntry(&arr[i])
@@ -454,8 +465,6 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 			filtered = append(filtered, arr[i])
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.cfg.OpenAICompatibility = filtered
 	h.cfg.SanitizeOpenAICompatibility()
 	h.persistLocked(c)
@@ -521,7 +530,9 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		entry.BaseURL = trimmed
 	}
 	if body.Value.APIKeyEntries != nil {
-		entry.APIKeyEntries = append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
+		apiKeyEntries := append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
+		preserveOpenAICompatibilityPatchSecrets(apiKeyEntries, entry.APIKeyEntries)
+		entry.APIKeyEntries = apiKeyEntries
 	}
 	if body.Value.Models != nil {
 		entry.Models = append([]config.OpenAICompatibilityModel(nil), (*body.Value.Models)...)
@@ -585,9 +596,10 @@ func (h *Handler) PutProviders(c *gin.Context) {
 		}
 		arr = obj.Items
 	}
-	normalized := normalizedProviderEntries(arr)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	preserveProviderSecrets(arr, h.cfg.Providers)
+	normalized := normalizedProviderEntries(arr)
 	h.cfg.Providers = normalized
 	h.cfg.SanitizeProviders()
 	h.persistLocked(c)
@@ -663,10 +675,12 @@ func (h *Handler) PatchProviders(c *gin.Context) {
 		entry.BaseURL = trimmed
 	}
 	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
+		entry.APIKey = preserveRedactedSecret(*body.Value.APIKey, entry.APIKey)
 	}
 	if body.Value.APIKeyEntries != nil {
-		entry.APIKeyEntries = append([]config.ProviderAPIKey(nil), (*body.Value.APIKeyEntries)...)
+		apiKeyEntries := append([]config.ProviderAPIKey(nil), (*body.Value.APIKeyEntries)...)
+		preserveProviderPatchSecrets(apiKeyEntries, entry.APIKeyEntries)
+		entry.APIKeyEntries = apiKeyEntries
 	}
 	if body.Value.Priority != nil {
 		entry.Priority = *body.Value.Priority
@@ -734,6 +748,176 @@ func (h *Handler) DeleteProviders(c *gin.Context) {
 	c.JSON(400, gin.H{"error": "missing name or index"})
 }
 
+// proxy-pool: []ProxyPoolEntry
+func (h *Handler) GetProxyPool(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c.JSON(200, gin.H{"proxy-pool": h.cfg.ProxyPool})
+}
+
+func normalizeProxyPoolEntries(entries []config.ProxyPoolEntry) ([]config.ProxyPoolEntry, error) {
+	out := make([]config.ProxyPoolEntry, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for i := range entries {
+		entry := entries[i]
+		entry.Name = strings.TrimSpace(entry.Name)
+		entry.URL = strings.TrimSpace(entry.URL)
+		entry.Description = strings.TrimSpace(entry.Description)
+		if entry.Name == "" && entry.URL == "" && entry.Description == "" {
+			continue
+		}
+		if entry.Name == "" || entry.URL == "" {
+			return nil, fmt.Errorf("proxy entry requires name and url")
+		}
+		nameKey := strings.ToLower(entry.Name)
+		if _, ok := seen[nameKey]; ok {
+			return nil, fmt.Errorf("duplicate proxy name: %s", entry.Name)
+		}
+		if !strings.Contains(entry.URL, "://") && strings.Contains(entry.URL, ":") {
+			entry.URL = "http://" + entry.URL
+		}
+		parsedURL, errParse := url.Parse(entry.URL)
+		if errParse != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+			return nil, fmt.Errorf("invalid proxy url for %s: include scheme, e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080", entry.Name)
+		}
+		switch parsedURL.Scheme {
+		case "socks5", "socks5h", "http", "https":
+		default:
+			return nil, fmt.Errorf("unsupported proxy scheme for %s: %s", entry.Name, parsedURL.Scheme)
+		}
+		seen[nameKey] = struct{}{}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func (h *Handler) PutProxyPool(c *gin.Context) {
+	data, err := c.GetRawData()
+	if err != nil {
+		c.JSON(400, gin.H{"error": "failed to read body"})
+		return
+	}
+	var arr []config.ProxyPoolEntry
+	if err = json.Unmarshal(data, &arr); err != nil {
+		var obj struct {
+			Items []config.ProxyPoolEntry `json:"items"`
+			Pool  []config.ProxyPoolEntry `json:"proxy-pool"`
+		}
+		if err2 := json.Unmarshal(data, &obj); err2 != nil || (len(obj.Items) == 0 && len(obj.Pool) == 0) {
+			c.JSON(400, gin.H{"error": "invalid body"})
+			return
+		}
+		if len(obj.Pool) > 0 {
+			arr = obj.Pool
+		} else {
+			arr = obj.Items
+		}
+	}
+	normalized, errNormalize := normalizeProxyPoolEntries(arr)
+	if errNormalize != nil {
+		c.JSON(400, gin.H{"error": errNormalize.Error()})
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cfg.ProxyPool = normalized
+	h.cfg.SanitizeProxyPool()
+	h.persistLocked(c)
+}
+
+func (h *Handler) PatchProxyPool(c *gin.Context) {
+	type proxyPatch struct {
+		Name        *string `json:"name"`
+		URL         *string `json:"url"`
+		Description *string `json:"description"`
+	}
+	var body struct {
+		Name  *string     `json:"name"`
+		Index *int        `json:"index"`
+		Value *proxyPatch `json:"value"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
+		c.JSON(400, gin.H{"error": "invalid body"})
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	targetIndex := -1
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.ProxyPool) {
+		targetIndex = *body.Index
+	}
+	if targetIndex == -1 && body.Name != nil {
+		match := strings.TrimSpace(*body.Name)
+		for i := range h.cfg.ProxyPool {
+			if strings.EqualFold(strings.TrimSpace(h.cfg.ProxyPool[i].Name), match) {
+				targetIndex = i
+				break
+			}
+		}
+	}
+	if targetIndex == -1 {
+		c.JSON(404, gin.H{"error": "item not found"})
+		return
+	}
+	entry := h.cfg.ProxyPool[targetIndex]
+	if body.Value.Name != nil {
+		entry.Name = strings.TrimSpace(*body.Value.Name)
+	}
+	if body.Value.URL != nil {
+		entry.URL = strings.TrimSpace(*body.Value.URL)
+	}
+	if body.Value.Description != nil {
+		entry.Description = strings.TrimSpace(*body.Value.Description)
+	}
+	if entry.Name == "" || entry.URL == "" {
+		h.cfg.ProxyPool = append(h.cfg.ProxyPool[:targetIndex], h.cfg.ProxyPool[targetIndex+1:]...)
+	} else {
+		normalized, errNormalize := normalizeProxyPoolEntries([]config.ProxyPoolEntry{entry})
+		if errNormalize != nil {
+			c.JSON(400, gin.H{"error": errNormalize.Error()})
+			return
+		}
+		h.cfg.ProxyPool[targetIndex] = normalized[0]
+	}
+	h.cfg.SanitizeProxyPool()
+	h.persistLocked(c)
+}
+
+func (h *Handler) DeleteProxyPool(c *gin.Context) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if name := strings.TrimSpace(c.Query("name")); name != "" {
+		out := make([]config.ProxyPoolEntry, 0, len(h.cfg.ProxyPool))
+		removed := false
+		for _, v := range h.cfg.ProxyPool {
+			if strings.EqualFold(strings.TrimSpace(v.Name), name) {
+				removed = true
+				continue
+			}
+			out = append(out, v)
+		}
+		if !removed {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return
+		}
+		h.cfg.ProxyPool = out
+		h.cfg.SanitizeProxyPool()
+		h.persistLocked(c)
+		return
+	}
+	if idxStr := c.Query("index"); idxStr != "" {
+		var idx int
+		_, err := fmt.Sscanf(idxStr, "%d", &idx)
+		if err == nil && idx >= 0 && idx < len(h.cfg.ProxyPool) {
+			h.cfg.ProxyPool = append(h.cfg.ProxyPool[:idx], h.cfg.ProxyPool[idx+1:]...)
+			h.cfg.SanitizeProxyPool()
+			h.persistLocked(c)
+			return
+		}
+	}
+	c.JSON(400, gin.H{"error": "missing name or index"})
+}
+
 // vertex-api-key: []VertexCompatKey
 func (h *Handler) GetVertexCompatKeys(c *gin.Context) {
 	c.JSON(200, gin.H{"vertex-api-key": h.vertexCompatKeysWithAuthIndex()})
@@ -764,6 +948,7 @@ func (h *Handler) PutVertexCompatKeys(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	preserveVertexCompatKeySecrets(arr, h.cfg.VertexCompatAPIKey)
 	h.cfg.VertexCompatAPIKey = append([]config.VertexCompatKey(nil), arr...)
 	h.cfg.SanitizeVertexCompatKeys()
 	h.persistLocked(c)
@@ -819,7 +1004,7 @@ func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
 			h.persistLocked(c)
 			return
 		}
-		entry.APIKey = trimmed
+		entry.APIKey = preserveRedactedSecret(trimmed, entry.APIKey)
 	}
 	if body.Value.Prefix != nil {
 		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
@@ -938,6 +1123,7 @@ func (h *Handler) PutCodexKeys(c *gin.Context) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	preserveCodexKeySecrets(filtered, h.cfg.CodexKey)
 	h.cfg.CodexKey = filtered
 	h.cfg.SanitizeCodexKeys()
 	h.persistLocked(c)
@@ -984,7 +1170,7 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 
 	entry := h.cfg.CodexKey[targetIndex]
 	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
+		entry.APIKey = preserveRedactedSecret(*body.Value.APIKey, entry.APIKey)
 	}
 	if body.Value.Prefix != nil {
 		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
@@ -1209,7 +1395,7 @@ func (h *Handler) GetAmpCode(c *gin.Context) {
 		c.JSON(200, gin.H{"ampcode": config.AmpCode{}})
 		return
 	}
-	c.JSON(200, gin.H{"ampcode": h.cfg.AmpCode})
+	c.JSON(200, gin.H{"ampcode": redactedAmpCode(h.cfg.AmpCode)})
 }
 
 // GetAmpUpstreamURL returns the ampcode upstream URL.
@@ -1238,12 +1424,17 @@ func (h *Handler) GetAmpUpstreamAPIKey(c *gin.Context) {
 		c.JSON(200, gin.H{"upstream-api-key": ""})
 		return
 	}
-	c.JSON(200, gin.H{"upstream-api-key": h.cfg.AmpCode.UpstreamAPIKey})
+	c.JSON(200, gin.H{
+		"upstream-api-key":             redactedSecret(h.cfg.AmpCode.UpstreamAPIKey),
+		"upstream-api-key-fingerprint": secretFingerprint(h.cfg.AmpCode.UpstreamAPIKey),
+	})
 }
 
 // PutAmpUpstreamAPIKey updates the ampcode upstream API key.
 func (h *Handler) PutAmpUpstreamAPIKey(c *gin.Context) {
-	h.updateStringField(c, func(v string) { h.cfg.AmpCode.UpstreamAPIKey = strings.TrimSpace(v) })
+	h.updateStringField(c, func(v string) {
+		h.cfg.AmpCode.UpstreamAPIKey = preserveRedactedSecret(v, h.cfg.AmpCode.UpstreamAPIKey)
+	})
 }
 
 // DeleteAmpUpstreamAPIKey clears the ampcode upstream API key.
@@ -1361,7 +1552,7 @@ func (h *Handler) GetAmpUpstreamAPIKeys(c *gin.Context) {
 		c.JSON(200, gin.H{"upstream-api-keys": []config.AmpUpstreamAPIKeyEntry{}})
 		return
 	}
-	c.JSON(200, gin.H{"upstream-api-keys": h.cfg.AmpCode.UpstreamAPIKeys})
+	c.JSON(200, gin.H{"upstream-api-keys": redactedAmpUpstreamAPIKeys(h.cfg.AmpCode.UpstreamAPIKeys)})
 }
 
 // PutAmpUpstreamAPIKeys replaces all ampcode upstream API keys mappings.
@@ -1373,6 +1564,7 @@ func (h *Handler) PutAmpUpstreamAPIKeys(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid body"})
 		return
 	}
+	body.Value = preserveAmpUpstreamAPIKeyEntries(body.Value, h.cfg.AmpCode.UpstreamAPIKeys)
 	// Normalize entries: trim whitespace, filter empty
 	normalized := normalizeAmpUpstreamAPIKeyEntries(body.Value)
 	h.cfg.AmpCode.UpstreamAPIKeys = normalized
@@ -1389,6 +1581,7 @@ func (h *Handler) PatchAmpUpstreamAPIKeys(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid body"})
 		return
 	}
+	body.Value = preserveAmpUpstreamAPIKeyEntries(body.Value, h.cfg.AmpCode.UpstreamAPIKeys)
 
 	existing := make(map[string]int)
 	for i, entry := range h.cfg.AmpCode.UpstreamAPIKeys {

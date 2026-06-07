@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/thinking"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -820,12 +820,12 @@ func payloadRawValue(value any) ([]byte, bool) {
 	}
 }
 
-func PayloadRequestedModel(opts cliproxyexecutor.Options, fallback string) string {
+func PayloadRequestedModel(opts cornhubexecutor.Options, fallback string) string {
 	fallback = strings.TrimSpace(fallback)
 	if len(opts.Metadata) == 0 {
 		return fallback
 	}
-	raw, ok := opts.Metadata[cliproxyexecutor.RequestedModelMetadataKey]
+	raw, ok := opts.Metadata[cornhubexecutor.RequestedModelMetadataKey]
 	if !ok || raw == nil {
 		return fallback
 	}
@@ -849,11 +849,11 @@ func PayloadRequestedModel(opts cliproxyexecutor.Options, fallback string) strin
 	}
 }
 
-func PayloadRequestPath(opts cliproxyexecutor.Options) string {
+func PayloadRequestPath(opts cornhubexecutor.Options) string {
 	if len(opts.Metadata) == 0 {
 		return ""
 	}
-	raw, ok := opts.Metadata[cliproxyexecutor.RequestPathMetadataKey]
+	raw, ok := opts.Metadata[cornhubexecutor.RequestPathMetadataKey]
 	if !ok || raw == nil {
 		return ""
 	}

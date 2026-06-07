@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 )
 
 const homeCertificateRequestTimeout = 30 * time.Second
@@ -120,13 +120,25 @@ func defaultCertificatePaths() (certificatePaths, error) {
 	if errHome != nil {
 		return certificatePaths{}, errHome
 	}
-	dir := filepath.Join(homeDir, ".cli-proxy-api")
+	newDir := filepath.Join(homeDir, ".cornhub")
+	legacyDir := filepath.Join(homeDir, ".cli-proxy-api")
+	dir := chooseHomeDirectory(newDir, legacyDir)
 	return certificatePaths{
 		Dir:        dir,
 		ClientCert: filepath.Join(dir, "client-crt.pem"),
 		ClientKey:  filepath.Join(dir, "client-key.pem"),
 		CACert:     filepath.Join(dir, "home-ca-crt.pem"),
 	}, nil
+}
+
+func chooseHomeDirectory(primary, legacy string) string {
+	if dirExists(primary) {
+		return primary
+	}
+	if dirExists(legacy) {
+		return legacy
+	}
+	return primary
 }
 
 func ensureHomeCertificateFiles(ctx context.Context, claims homeJWTClaims, paths certificatePaths) error {
@@ -383,4 +395,9 @@ func readRESPBulk(reader *bufio.Reader) ([]byte, error) {
 func fileExists(path string) bool {
 	info, errStat := os.Stat(path)
 	return errStat == nil && !info.IsDir()
+}
+
+func dirExists(path string) bool {
+	info, errStat := os.Stat(path)
+	return errStat == nil && info.IsDir()
 }

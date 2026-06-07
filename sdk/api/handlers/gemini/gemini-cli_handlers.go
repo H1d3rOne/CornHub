@@ -14,11 +14,12 @@ import (
 	"strings"
 	"time"
 
+	. "github.com/H1d3rOne/CornHub/v7/internal/constant"
+	"github.com/H1d3rOne/CornHub/v7/internal/interfaces"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers"
 	"github.com/gin-gonic/gin"
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -100,6 +101,7 @@ func (h *GeminiCLIAPIHandler) CLIHandler(c *gin.Context) {
 		}
 
 		httpClient := util.SetProxy(h.Cfg, &http.Client{})
+		httpClient.Transport = egress.WrapRoundTripper(httpClient.Transport, h.geminiCLIEndpointEgressOptions())
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
@@ -145,6 +147,13 @@ func (h *GeminiCLIAPIHandler) CLIHandler(c *gin.Context) {
 		_, _ = c.Writer.Write(output)
 		c.Set("API_RESPONSE", output)
 	}
+}
+
+func (h *GeminiCLIAPIHandler) geminiCLIEndpointEgressOptions() egress.EvalOptions {
+	opts := egress.ProviderEvalOptions(h.FullConfig, nil, egress.TargetKindProviderCall)
+	opts.ProviderID = "gemini_cli_endpoint"
+	opts.AllowedHosts = append(opts.AllowedHosts, "cloudcode-pa.googleapis.com")
+	return opts
 }
 
 // handleInternalStreamGenerateContent handles streaming content generation requests.

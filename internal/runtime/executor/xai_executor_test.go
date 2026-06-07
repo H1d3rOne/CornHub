@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	_ "github.com/router-for-me/CLIProxyAPI/v7/internal/translator"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	_ "github.com/H1d3rOne/CornHub/v7/internal/translator"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
 
@@ -40,7 +40,7 @@ func TestXAIExecutorExecuteShapesResponsesRequest(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID:       "xai-auth",
 		Provider: "xai",
 		Attributes: map[string]string{
@@ -53,14 +53,14 @@ func TestXAIExecutorExecuteShapesResponsesRequest(t *testing.T) {
 		},
 	}
 
-	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-4.3",
 		Payload: []byte(`{"model":"grok-4.3","input":[{"type":"reasoning","summary":[{"type":"summary_text","text":"test"}],"content":null,"encrypted_content":null},{"type":"reasoning","summary":[{"type":"summary_text","text":"second"}]},{"role":"user","content":"hello"}],"include":["reasoning.encrypted_content"],"reasoning":{"effort":"high"},"tools":[{"type":"tool_search"},{"type":"image_generation"},{"type":"custom","name":"apply_patch"},{"type":"custom","name":"custom_lookup"},{"type":"function","name":"lookup"},{"type":"web_search","external_web_access":true,"search_content_types":["text","image"]},{"type":"namespace","name":"codex_app","description":"Tools in the codex_app namespace.","tools":[{"type":"function","name":"automation_update"},{"type":"custom","name":"namespace_custom"},{"type":"tool_search"}]}]}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FormatOpenAIResponse,
 		Stream:       false,
 		Metadata: map[string]any{
-			cliproxyexecutor.ExecutionSessionMetadataKey: "conv-xai-1",
+			cornhubexecutor.ExecutionSessionMetadataKey: "conv-xai-1",
 		},
 	})
 	if err != nil {
@@ -171,7 +171,7 @@ func TestXAIExecutorOmitsUnsupportedReasoningEffort(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "xai",
 		Attributes: map[string]string{
 			"base_url":  server.URL,
@@ -180,10 +180,10 @@ func TestXAIExecutorOmitsUnsupportedReasoningEffort(t *testing.T) {
 		Metadata: map[string]any{"access_token": "xai-token"},
 	}
 
-	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-4",
 		Payload: []byte(`{"model":"grok-4","input":"hello","reasoning":{"effort":"high"}}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FormatOpenAIResponse,
 		Stream:       false,
 	})
@@ -210,7 +210,7 @@ func TestXAIExecutorAppliesThinkingSuffix(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "xai",
 		Attributes: map[string]string{
 			"base_url":  server.URL,
@@ -219,10 +219,10 @@ func TestXAIExecutorAppliesThinkingSuffix(t *testing.T) {
 		Metadata: map[string]any{"access_token": "xai-token"},
 	}
 
-	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-4.3(low)",
 		Payload: []byte(`{"model":"grok-4.3","input":"hello"}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FormatOpenAIResponse,
 		Stream:       false,
 	})
@@ -252,16 +252,16 @@ func TestXAIExecutorExecuteStreamFiltersToolSearchTool(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider:   "xai",
 		Attributes: map[string]string{"base_url": server.URL},
 		Metadata:   map[string]any{"access_token": "xai-token"},
 	}
 
-	result, err := exec.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	result, err := exec.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-4.3",
 		Payload: []byte(`{"model":"grok-4.3","input":[{"type":"reasoning","summary":[{"type":"summary_text","text":"test"}],"content":null,"encrypted_content":null},{"type":"reasoning","summary":[{"type":"summary_text","text":"second"}]},{"role":"user","content":"hello"},{"type":"reasoning","summary":[{"type":"summary_text","text":"separate"}]}],"tools":[{"type":"tool_search"},{"type":"image_generation"},{"type":"custom","name":"apply_patch"},{"type":"custom","name":"custom_lookup"},{"type":"function","name":"lookup"},{"type":"web_search","external_web_access":true,"search_content_types":["text","image"]},{"type":"namespace","name":"codex_app","description":"Tools in the codex_app namespace.","tools":[{"type":"function","name":"automation_update"},{"type":"custom","name":"namespace_custom"},{"type":"tool_search"}]}]}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FormatOpenAIResponse,
 		Stream:       true,
 	})
@@ -355,7 +355,7 @@ func TestXAIExecutorExecuteImagesUsesImagesEndpoint(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "xai",
 		Attributes: map[string]string{
 			"base_url":  server.URL,
@@ -364,13 +364,13 @@ func TestXAIExecutorExecuteImagesUsesImagesEndpoint(t *testing.T) {
 		Metadata: map[string]any{"access_token": "xai-token"},
 	}
 
-	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	resp, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-imagine-image",
 		Payload: []byte(`{"model":"grok-imagine-image","prompt":"draw"}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai-image"),
 		Metadata: map[string]any{
-			cliproxyexecutor.RequestPathMetadataKey: "/v1/images/generations",
+			cornhubexecutor.RequestPathMetadataKey: "/v1/images/generations",
 		},
 	})
 	if err != nil {
@@ -404,19 +404,19 @@ func TestXAIExecutorExecuteImagesUsesEditsEndpoint(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider:   "xai",
 		Attributes: map[string]string{"base_url": server.URL},
 		Metadata:   map[string]any{"access_token": "xai-token"},
 	}
 
-	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-imagine-image",
 		Payload: []byte(`{"model":"grok-imagine-image","prompt":"edit","image":{"type":"image_url","url":"https://example.com/a.png"}}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai-image"),
 		Metadata: map[string]any{
-			cliproxyexecutor.RequestPathMetadataKey: "/v1/images/edits",
+			cornhubexecutor.RequestPathMetadataKey: "/v1/images/edits",
 		},
 	})
 	if err != nil {
@@ -450,16 +450,16 @@ func TestXAIExecutorExecuteVideosCreate(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider:   "xai",
 		Attributes: map[string]string{"base_url": server.URL},
 		Metadata:   map[string]any{"access_token": "xai-token"},
 	}
 
-	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	resp, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-imagine-video",
 		Payload: []byte(`{"model":"grok-imagine-video","prompt":"animate","duration":4}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai-video"),
 		Metadata: map[string]any{
 			"idempotency_key": "idem-123",
@@ -501,16 +501,16 @@ func TestXAIExecutorExecuteVideosRetrieve(t *testing.T) {
 	defer server.Close()
 
 	exec := NewXAIExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider:   "xai",
 		Attributes: map[string]string{"base_url": server.URL},
 		Metadata:   map[string]any{"access_token": "xai-token"},
 	}
 
-	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	resp, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "grok-imagine-video",
 		Payload: []byte(`{"request_id":"vid_123"}`),
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai-video"),
 	})
 	if err != nil {
@@ -564,19 +564,19 @@ func TestXAIExecutorExecuteVideosUsesNativeEndpointFromRequestPath(t *testing.T)
 			defer server.Close()
 
 			exec := NewXAIExecutor(&config.Config{})
-			auth := &cliproxyauth.Auth{
+			auth := &cornhubauth.Auth{
 				Provider:   "xai",
 				Attributes: map[string]string{"base_url": server.URL},
 				Metadata:   map[string]any{"access_token": "xai-token"},
 			}
 
-			_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			_, err := exec.Execute(context.Background(), auth, cornhubexecutor.Request{
 				Model:   "grok-imagine-video",
 				Payload: []byte(`{"model":"grok-imagine-video","prompt":"animate"}`),
-			}, cliproxyexecutor.Options{
+			}, cornhubexecutor.Options{
 				SourceFormat: sdktranslator.FromString("openai-video"),
 				Metadata: map[string]any{
-					cliproxyexecutor.RequestPathMetadataKey: tt.requestPath,
+					cornhubexecutor.RequestPathMetadataKey: tt.requestPath,
 				},
 			})
 			if err != nil {

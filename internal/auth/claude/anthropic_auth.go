@@ -15,7 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/auth/authegress"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
@@ -171,7 +172,7 @@ func NewClaudeAuthWithProxyURL(cfg *config.Config, proxyURL string) *ClaudeAuth 
 	// Use custom HTTP client with Firefox TLS fingerprint to bypass
 	// Cloudflare's bot detection on Anthropic domains
 	return &ClaudeAuth{
-		httpClient: NewAnthropicHttpClient(sdkCfg),
+		httpClient: authegress.WrapClient(NewAnthropicHttpClient(sdkCfg), cfg, "claude_auth", effectiveProxyURL),
 	}
 }
 

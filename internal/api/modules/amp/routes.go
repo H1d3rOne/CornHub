@@ -8,12 +8,12 @@ import (
 	"net/http/httputil"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/claude"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/gemini"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers/openai"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/claude"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/gemini"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers/openai"
 	log "github.com/sirupsen/logrus"
 )
 

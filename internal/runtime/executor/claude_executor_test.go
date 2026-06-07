@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	"github.com/H1d3rOne/CornHub/v7/internal/runtime/executor/helps"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	xxHash64 "github.com/pierrec/xxHash/xxHash64"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -80,7 +80,7 @@ func TestApplyClaudeHeaders_UsesConfiguredBaselineFingerprint(t *testing.T) {
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-baseline",
 		Attributes: map[string]string{
 			"api_key":                            "key-baseline",
@@ -121,7 +121,7 @@ func TestApplyClaudeHeaders_TracksHighestClaudeCLIFingerprint(t *testing.T) {
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-upgrade",
 		Attributes: map[string]string{
 			"api_key": "key-upgrade",
@@ -183,7 +183,7 @@ func TestApplyClaudeHeaders_DoesNotDowngradeConfiguredBaselineOnFirstClaudeClien
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-baseline-floor",
 		Attributes: map[string]string{
 			"api_key": "key-baseline-floor",
@@ -235,7 +235,7 @@ func TestApplyClaudeHeaders_UpgradesCachedSoftwareFingerprintWhenBaselineAdvance
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-baseline-reload",
 		Attributes: map[string]string{
 			"api_key": "key-baseline-reload",
@@ -277,7 +277,7 @@ func TestApplyClaudeHeaders_LearnsOfficialFingerprintAfterCustomBaselineFallback
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-custom-baseline-learning",
 		Attributes: map[string]string{
 			"api_key": "key-custom-baseline-learning",
@@ -329,7 +329,7 @@ func TestResolveClaudeDeviceProfile_RechecksCacheBeforeStoringCandidate(t *testi
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-racy-upgrade",
 		Attributes: map[string]string{
 			"api_key": "key-racy-upgrade",
@@ -429,7 +429,7 @@ func TestApplyClaudeHeaders_ThirdPartyBaselineThenOfficialUpgradeKeepsPinnedPlat
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-third-party-then-official",
 		Attributes: map[string]string{
 			"api_key": "key-third-party-then-official",
@@ -471,7 +471,7 @@ func TestApplyClaudeHeaders_DisableDeviceProfileStabilization(t *testing.T) {
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-disable-stability",
 		Attributes: map[string]string{
 			"api_key": "key-disable-stability",
@@ -521,7 +521,7 @@ func TestApplyClaudeHeaders_LegacyModePreservesConfiguredUserAgentOverrideForCla
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-legacy-ua-override",
 		Attributes: map[string]string{
 			"api_key":           "key-legacy-ua-override",
@@ -555,7 +555,7 @@ func TestApplyClaudeHeaders_LegacyModeFallsBackToRuntimeOSArchWhenMissing(t *tes
 			StabilizeDeviceProfile: &stabilize,
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-legacy-runtime-os-arch",
 		Attributes: map[string]string{
 			"api_key": "key-legacy-runtime-os-arch",
@@ -582,7 +582,7 @@ func TestApplyClaudeHeaders_UnsetStabilizationAlsoUsesLegacyRuntimeOSArchFallbac
 			Arch:           "arm64",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		ID: "auth-unset-runtime-os-arch",
 		Attributes: map[string]string{
 			"api_key": "key-unset-runtime-os-arch",
@@ -856,7 +856,7 @@ func TestClaudeExecutor_ReusesUserIDAcrossModelsWhenCacheEnabled(t *testing.T) {
 			},
 		},
 	})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
@@ -866,10 +866,10 @@ func TestClaudeExecutor_ReusesUserIDAcrossModelsWhenCacheEnabled(t *testing.T) {
 	for _, model := range models {
 		t.Logf("Sending request for model: %s", model)
 		modelPayload, _ := sjson.SetBytes(payload, "model", model)
-		if _, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		if _, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 			Model:   model,
 			Payload: modelPayload,
-		}, cliproxyexecutor.Options{
+		}, cornhubexecutor.Options{
 			SourceFormat: sdktranslator.FromString("claude"),
 		}); err != nil {
 			t.Fatalf("Execute(%s) error: %v", model, err)
@@ -904,7 +904,7 @@ func TestClaudeExecutor_GeneratesNewUserIDByDefault(t *testing.T) {
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
@@ -912,10 +912,10 @@ func TestClaudeExecutor_GeneratesNewUserIDByDefault(t *testing.T) {
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
 	for i := 0; i < 2; i++ {
-		if _, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		if _, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 			Model:   "claude-3-5-sonnet",
 			Payload: payload,
-		}, cliproxyexecutor.Options{
+		}, cornhubexecutor.Options{
 			SourceFormat: sdktranslator.FromString("claude"),
 		}); err != nil {
 			t.Fatalf("Execute call %d error: %v", i, err)
@@ -1007,7 +1007,7 @@ func TestClaudeExecutor_ExecuteOpenAINonStreamConvertsValidClaudeStream(t *testi
 	}
 }
 
-func executeOpenAIChatCompletionThroughClaude(t *testing.T, upstreamBody string) (cliproxyexecutor.Response, error) {
+func executeOpenAIChatCompletionThroughClaude(t *testing.T, upstreamBody string) (cornhubexecutor.Response, error) {
 	t.Helper()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1017,16 +1017,16 @@ func executeOpenAIChatCompletionThroughClaude(t *testing.T, upstreamBody string)
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"model":"claude-3-5-sonnet-20241022","messages":[{"role":"user","content":"hi"}]}`)
 
-	return executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	return executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("openai"),
 	})
 }
@@ -1212,7 +1212,7 @@ func TestClaudeExecutor_CountTokens_AppliesCacheControlGuards(t *testing.T) {
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
@@ -1232,10 +1232,10 @@ func TestClaudeExecutor_CountTokens_AppliesCacheControlGuards(t *testing.T) {
 		]
 	}`)
 
-	_, err := executor.CountTokens(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.CountTokens(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-haiku-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+	}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 	if err != nil {
 		t.Fatalf("CountTokens error: %v", err)
 	}
@@ -1303,38 +1303,38 @@ func hasTTLOrderingViolation(payload []byte) bool {
 }
 
 func TestClaudeExecutor_Execute_InvalidGzipErrorBodyReturnsDecodeMessage(t *testing.T) {
-	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cliproxyauth.Auth, payload []byte) error {
-		_, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cornhubauth.Auth, payload []byte) error {
+		_, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 			Model:   "claude-3-5-sonnet-20241022",
 			Payload: payload,
-		}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+		}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 		return err
 	})
 }
 
 func TestClaudeExecutor_ExecuteStream_InvalidGzipErrorBodyReturnsDecodeMessage(t *testing.T) {
-	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cliproxyauth.Auth, payload []byte) error {
-		_, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cornhubauth.Auth, payload []byte) error {
+		_, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 			Model:   "claude-3-5-sonnet-20241022",
 			Payload: payload,
-		}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+		}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 		return err
 	})
 }
 
 func TestClaudeExecutor_CountTokens_InvalidGzipErrorBodyReturnsDecodeMessage(t *testing.T) {
-	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cliproxyauth.Auth, payload []byte) error {
-		_, err := executor.CountTokens(context.Background(), auth, cliproxyexecutor.Request{
+	testClaudeExecutorInvalidCompressedErrorBody(t, func(executor *ClaudeExecutor, auth *cornhubauth.Auth, payload []byte) error {
+		_, err := executor.CountTokens(context.Background(), auth, cornhubexecutor.Request{
 			Model:   "claude-3-5-sonnet-20241022",
 			Payload: payload,
-		}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+		}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 		return err
 	})
 }
 
 func testClaudeExecutorInvalidCompressedErrorBody(
 	t *testing.T,
-	invoke func(executor *ClaudeExecutor, auth *cliproxyauth.Auth, payload []byte) error,
+	invoke func(executor *ClaudeExecutor, auth *cornhubauth.Auth, payload []byte) error,
 ) {
 	t.Helper()
 
@@ -1347,7 +1347,7 @@ func testClaudeExecutorInvalidCompressedErrorBody(
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
@@ -1456,16 +1456,16 @@ func TestClaudeExecutor_ExecuteStream_SetsIdentityAcceptEncoding(t *testing.T) {
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	result, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	result, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err != nil {
@@ -1499,16 +1499,16 @@ func TestClaudeExecutor_Execute_SetsCompressedAcceptEncoding(t *testing.T) {
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	_, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err != nil {
@@ -1541,16 +1541,16 @@ func TestClaudeExecutor_ExecuteStream_GzipSuccessBodyDecoded(t *testing.T) {
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	result, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	result, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err != nil {
@@ -1667,16 +1667,16 @@ func TestClaudeExecutor_ExecuteStream_GzipNoContentEncodingHeader(t *testing.T) 
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	result, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	result, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err != nil {
@@ -1721,16 +1721,16 @@ func TestClaudeExecutor_Execute_GzipErrorBodyNoContentEncodingHeader(t *testing.
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	_, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err == nil {
@@ -1762,16 +1762,16 @@ func TestClaudeExecutor_ExecuteStream_GzipErrorBodyNoContentEncodingHeader(t *te
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	_, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err == nil {
@@ -1794,17 +1794,17 @@ func TestClaudeExecutor_ExecuteStream_AcceptEncodingOverrideCannotBypassIdentity
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":                "key-123",
 		"base_url":               server.URL,
 		"header:Accept-Encoding": "gzip, deflate, br, zstd",
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	result, err := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+	result, err := executor.ExecuteStream(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{
+	}, cornhubexecutor.Options{
 		SourceFormat: sdktranslator.FromString("claude"),
 	})
 	if err != nil {
@@ -1949,16 +1949,16 @@ func TestClaudeExecutor_ExperimentalCCHSigningDisabledByDefaultKeepsLegacyHeader
 	defer server.Close()
 
 	executor := NewClaudeExecutor(&config.Config{})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`)
 
-	_, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+	}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
@@ -1992,17 +1992,17 @@ func TestClaudeExecutor_ExperimentalCCHSigningOptInSignsFinalBody(t *testing.T) 
 			ExperimentalCCHSigning: true,
 		}},
 	})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{
 		"api_key":  "key-123",
 		"base_url": server.URL,
 	}}
 	const messageText = "please keep literal cch=00000 in this message"
 	payload := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"please keep literal cch=00000 in this message"}]}]}`)
 
-	_, err := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+	_, err := executor.Execute(context.Background(), auth, cornhubexecutor.Request{
 		Model:   "claude-3-5-sonnet-20241022",
 		Payload: payload,
-	}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
+	}, cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")})
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
@@ -2036,7 +2036,7 @@ func TestApplyCloaking_PreservesConfiguredStrictModeAndSensitiveWordsWhenModeOmi
 			},
 		}},
 	}
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "key-123"}}
+	auth := &cornhubauth.Auth{Attributes: map[string]string{"api_key": "key-123"}}
 	payload := []byte(`{"system":"proxy rules","messages":[{"role":"user","content":[{"type":"text","text":"proxy access"}]}]}`)
 
 	out := applyCloaking(context.Background(), cfg, auth, payload, "claude-3-5-sonnet-20241022", "key-123")

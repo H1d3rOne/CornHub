@@ -9,9 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/api/handlers/management"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 )
 
 func init() {
@@ -94,6 +95,9 @@ func TestGetAmpCode(t *testing.T) {
 	if ampcode.UpstreamURL != "https://example.com" {
 		t.Errorf("expected upstream-url %q, got %q", "https://example.com", ampcode.UpstreamURL)
 	}
+	if ampcode.UpstreamAPIKey != redact.Mask {
+		t.Errorf("expected upstream-api-key to be redacted, got %q", ampcode.UpstreamAPIKey)
+	}
 	if len(ampcode.ModelMappings) != 1 {
 		t.Errorf("expected 1 model mapping, got %d", len(ampcode.ModelMappings))
 	}
@@ -152,7 +156,7 @@ func TestDeleteAmpUpstreamURL(t *testing.T) {
 	}
 }
 
-// TestGetAmpUpstreamAPIKey verifies GET /v0/management/ampcode/upstream-api-key returns the API key.
+// TestGetAmpUpstreamAPIKey verifies GET /v0/management/ampcode/upstream-api-key redacts the API key.
 func TestGetAmpUpstreamAPIKey(t *testing.T) {
 	h, _ := newAmpTestHandler(t)
 	r := setupAmpRouter(h)
@@ -171,8 +175,12 @@ func TestGetAmpUpstreamAPIKey(t *testing.T) {
 	}
 
 	key := resp["upstream-api-key"].(string)
-	if key != "test-api-key-12345" {
-		t.Errorf("expected key %q, got %q", "test-api-key-12345", key)
+	if key != redact.Mask {
+		t.Errorf("expected redacted key %q, got %q", redact.Mask, key)
+	}
+	fingerprint := resp["upstream-api-key-fingerprint"].(string)
+	if fingerprint != redact.Fingerprint("test-api-key-12345") {
+		t.Errorf("expected fingerprint %q, got %q", redact.Fingerprint("test-api-key-12345"), fingerprint)
 	}
 }
 
@@ -222,7 +230,7 @@ func TestPutAmpUpstreamAPIKeys_PersistsAndReturns(t *testing.T) {
 		t.Fatalf("expected api-keys [k1 k2], got %#v", entry.APIKeys)
 	}
 
-	// Verify it is returned by GET /ampcode
+	// Verify it is returned redacted by GET /ampcode
 	req = httptest.NewRequest(http.MethodGet, "/v0/management/ampcode", nil)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -233,8 +241,15 @@ func TestPutAmpUpstreamAPIKeys_PersistsAndReturns(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
-	if got := resp["ampcode"].UpstreamAPIKeys; len(got) != 1 || got[0].UpstreamAPIKey != "u1" {
+	got := resp["ampcode"].UpstreamAPIKeys
+	if len(got) != 1 {
 		t.Fatalf("expected upstream-api-keys to be present after update, got %#v", got)
+	}
+	if got[0].UpstreamAPIKey != redact.Mask {
+		t.Fatalf("expected upstream-api-key to be redacted, got %#v", got)
+	}
+	if len(got[0].APIKeys) != 2 || got[0].APIKeys[0] != redact.Mask || got[0].APIKeys[1] != redact.Mask {
+		t.Fatalf("expected api-keys to be redacted, got %#v", got[0].APIKeys)
 	}
 }
 
@@ -691,7 +706,7 @@ func TestDeleteAmpUpstreamURL_VerifyState(t *testing.T) {
 
 // TestPutAmpUpstreamAPIKey_VerifyState verifies PUT updates API key and persists state.
 func TestPutAmpUpstreamAPIKey_VerifyState(t *testing.T) {
-	h, _ := newAmpTestHandler(t)
+	h, configPath := newAmpTestHandler(t)
 	r := setupAmpRouter(h)
 
 	body := `{"value": "new-secret-api-key-xyz"}`
@@ -713,8 +728,19 @@ func TestPutAmpUpstreamAPIKey_VerifyState(t *testing.T) {
 		t.Fatalf("failed to unmarshal: %v", err)
 	}
 
-	if resp["upstream-api-key"] != "new-secret-api-key-xyz" {
-		t.Errorf("expected %q, got %q", "new-secret-api-key-xyz", resp["upstream-api-key"])
+	if resp["upstream-api-key"] != redact.Mask {
+		t.Errorf("expected redacted key %q, got %q", redact.Mask, resp["upstream-api-key"])
+	}
+	if resp["upstream-api-key-fingerprint"] != redact.Fingerprint("new-secret-api-key-xyz") {
+		t.Errorf("expected fingerprint %q, got %q", redact.Fingerprint("new-secret-api-key-xyz"), resp["upstream-api-key-fingerprint"])
+	}
+
+	loaded, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("failed to load config from disk: %v", err)
+	}
+	if loaded.AmpCode.UpstreamAPIKey != "new-secret-api-key-xyz" {
+		t.Errorf("expected persisted API key to remain raw, got %q", loaded.AmpCode.UpstreamAPIKey)
 	}
 }
 

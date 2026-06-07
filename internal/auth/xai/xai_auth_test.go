@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
 )
 
 func TestBuildAuthorizeURLIncludesXAIRequiredParameters(t *testing.T) {
@@ -41,12 +44,28 @@ func TestBuildAuthorizeURLIncludesXAIRequiredParameters(t *testing.T) {
 		"state":                 "state-123",
 		"nonce":                 "nonce-123",
 		"plan":                  "generic",
-		"referrer":              "cli-proxy-api",
+		"referrer":              "cornhub",
 	}
 	for key, value := range want {
 		if got := query.Get(key); got != value {
 			t.Fatalf("%s = %q, want %q", key, got, value)
 		}
+	}
+}
+
+func TestNewXAIAuthWrapsEgressTransport(t *testing.T) {
+	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: "http://proxy.example.com:8080"}}
+	auth := NewXAIAuthWithProxyURL(cfg, "direct")
+
+	wrapped, ok := auth.httpClient.Transport.(*egress.RoundTripper)
+	if !ok || wrapped == nil {
+		t.Fatalf("expected egress.RoundTripper, got %T", auth.httpClient.Transport)
+	}
+	if wrapped.Options.ProviderID != "xai_auth" {
+		t.Fatalf("provider id = %q, want xai_auth", wrapped.Options.ProviderID)
+	}
+	if wrapped.Options.TargetKind != egress.TargetKindProviderCall {
+		t.Fatalf("target kind = %q, want provider call", wrapped.Options.TargetKind)
 	}
 }
 

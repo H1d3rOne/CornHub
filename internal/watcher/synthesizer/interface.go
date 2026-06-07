@@ -3,7 +3,7 @@
 package synthesizer
 
 import (
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 // AuthSynthesizer defines the interface for generating Auth entries from various sources.

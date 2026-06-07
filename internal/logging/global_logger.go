@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
@@ -132,12 +132,27 @@ func ResolveLogDirectory(cfg *config.Config) string {
 	}
 	if !isDirWritable(logDir) {
 		if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
-			logDir = filepath.Join(cacheDir, "cli-proxy-api", "logs")
+			logDir = chooseLogDirectory(filepath.Join(cacheDir, "cornhub", "logs"), filepath.Join(cacheDir, "cli-proxy-api", "logs"))
 		} else if homeDir, errHome := os.UserHomeDir(); errHome == nil && strings.TrimSpace(homeDir) != "" {
-			logDir = filepath.Join(homeDir, ".cli-proxy-api", "logs")
+			logDir = chooseLogDirectory(filepath.Join(homeDir, ".cornhub", "logs"), filepath.Join(homeDir, ".cli-proxy-api", "logs"))
 		}
 	}
 	return logDir
+}
+
+func chooseLogDirectory(primary, legacy string) string {
+	if dirExists(primary) {
+		return primary
+	}
+	if dirExists(legacy) {
+		return legacy
+	}
+	return primary
+}
+
+func dirExists(path string) bool {
+	info, errStat := os.Stat(path)
+	return errStat == nil && info.IsDir()
 }
 
 // ConfigureLogOutput switches the global log destination between rotating files and stdout.

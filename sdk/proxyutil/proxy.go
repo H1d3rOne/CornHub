@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"golang.org/x/net/proxy"
 )
@@ -28,6 +29,35 @@ const (
 	ModeInvalid
 )
 
+// Resolver maps proxy pool references to concrete proxy URLs.
+type Resolver func(string) (string, bool)
+
+var resolverState struct {
+	sync.RWMutex
+	fn Resolver
+}
+
+// SetResolver configures the optional resolver used before parsing proxy settings.
+func SetResolver(fn Resolver) {
+	resolverState.Lock()
+	defer resolverState.Unlock()
+	resolverState.fn = fn
+}
+
+func resolveRaw(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	resolverState.RLock()
+	fn := resolverState.fn
+	resolverState.RUnlock()
+	if fn == nil {
+		return trimmed
+	}
+	if resolved, ok := fn(trimmed); ok {
+		return strings.TrimSpace(resolved)
+	}
+	return trimmed
+}
+
 // Setting is the normalized interpretation of a proxy configuration value.
 type Setting struct {
 	Raw  string
@@ -37,8 +67,8 @@ type Setting struct {
 
 // Parse normalizes a proxy configuration value into inherit, direct, or proxy modes.
 func Parse(raw string) (Setting, error) {
-	trimmed := strings.TrimSpace(raw)
-	setting := Setting{Raw: trimmed}
+	trimmed := resolveRaw(raw)
+	setting := Setting{Raw: strings.TrimSpace(raw)}
 
 	if trimmed == "" {
 		setting.Mode = ModeInherit

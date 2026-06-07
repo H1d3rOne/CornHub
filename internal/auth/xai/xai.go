@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/internal/auth/authegress"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -37,7 +38,7 @@ func NewXAIAuthWithProxyURL(cfg *config.Config, proxyURL string) *XAIAuth {
 		}
 	}
 	sdkCfg.ProxyURL = effectiveProxyURL
-	return &XAIAuth{httpClient: util.SetProxy(&sdkCfg, &http.Client{})}
+	return &XAIAuth{httpClient: authegress.WrapClient(util.SetProxy(&sdkCfg, &http.Client{}), cfg, "xai_auth", effectiveProxyURL)}
 }
 
 // ValidateOAuthEndpoint validates an endpoint returned by xAI discovery.
@@ -88,7 +89,7 @@ func BuildAuthorizeURL(params AuthorizeURLParams) (string, error) {
 		"state":                 {strings.TrimSpace(params.State)},
 		"nonce":                 {strings.TrimSpace(params.Nonce)},
 		"plan":                  {"generic"},
-		"referrer":              {"cli-proxy-api"},
+		"referrer":              {"cornhub"},
 	}
 	return endpoint + "?" + values.Encode(), nil
 }

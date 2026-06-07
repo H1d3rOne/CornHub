@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	clipexec "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	clipexec "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
 	log "github.com/sirupsen/logrus"
 )
 

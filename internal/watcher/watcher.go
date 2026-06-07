@@ -8,11 +8,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 	"github.com/fsnotify/fsnotify"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"gopkg.in/yaml.v3"
 
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 // storePersister captures config persistence used by the watcher.
@@ -34,7 +34,7 @@ type Watcher struct {
 	stopped           atomic.Bool
 	reloadCallback    func(*config.Config)
 	watcher           *fsnotify.Watcher
-	lastConfigHash    string
+	lastConfigHash    atomic.Value // stores string
 	authQueue         chan<- AuthUpdate
 	currentAuths      map[string]*coreauth.Auth
 	runtimeAuths      map[string]*coreauth.Auth
@@ -81,6 +81,28 @@ func NewWatcher(configPath string, reloadCallback func(*config.Config)) (*Watche
 	}
 	w.dispatchCond = sync.NewCond(&w.dispatchMu)
 	return w, nil
+}
+
+func (w *Watcher) getConfigHash() string {
+	if w == nil {
+		return ""
+	}
+	value := w.lastConfigHash.Load()
+	if value == nil {
+		return ""
+	}
+	hash, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return hash
+}
+
+func (w *Watcher) setConfigHash(hash string) {
+	if w == nil {
+		return
+	}
+	w.lastConfigHash.Store(hash)
 }
 
 // Start begins watching the configuration file.

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/cache"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
+	"github.com/H1d3rOne/CornHub/v7/internal/cache"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 )
 
 func testGeminiSignaturePayload() string {
@@ -29,8 +29,8 @@ func testFakeClaudeSignature() string {
 	return base64.StdEncoding.EncodeToString([]byte{0x12, 0xFF, 0xFE, 0xFD})
 }
 
-func testAntigravityAuth(baseURL string) *cliproxyauth.Auth {
-	return &cliproxyauth.Auth{
+func testAntigravityAuth(baseURL string) *cornhubauth.Auth {
+	return &cornhubauth.Auth{
 		Attributes: map[string]string{
 			"base_url": baseURL,
 		},
@@ -77,8 +77,8 @@ func TestAntigravityExecutor_StrictBypassRejectsInvalidSignature(t *testing.T) {
 	executor := NewAntigravityExecutor(nil)
 	auth := testAntigravityAuth(server.URL)
 	payload := invalidClaudeThinkingPayload()
-	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude"), OriginalRequest: payload}
-	req := cliproxyexecutor.Request{Model: "claude-sonnet-4-5-thinking", Payload: payload}
+	opts := cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude"), OriginalRequest: payload}
+	req := cornhubexecutor.Request{Model: "claude-sonnet-4-5-thinking", Payload: payload}
 
 	tests := []struct {
 		name   string
@@ -94,7 +94,7 @@ func TestAntigravityExecutor_StrictBypassRejectsInvalidSignature(t *testing.T) {
 		{
 			name: "stream",
 			invoke: func() error {
-				_, err := executor.ExecuteStream(context.Background(), auth, req, cliproxyexecutor.Options{SourceFormat: opts.SourceFormat, OriginalRequest: payload, Stream: true})
+				_, err := executor.ExecuteStream(context.Background(), auth, req, cornhubexecutor.Options{SourceFormat: opts.SourceFormat, OriginalRequest: payload, Stream: true})
 				return err
 			},
 		},

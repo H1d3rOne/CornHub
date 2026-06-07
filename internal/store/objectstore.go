@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
 )
 
 const (

@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -58,12 +60,17 @@ func (rc *readCloser) Close() error               { return rc.c.Close() }
 // createReverseProxy creates a reverse proxy handler for Amp upstream
 // with automatic gzip decompression via ModifyResponse
 func createReverseProxy(upstreamURL string, secretSource SecretSource) (*httputil.ReverseProxy, error) {
+	return createReverseProxyWithConfig(upstreamURL, secretSource, nil)
+}
+
+func createReverseProxyWithConfig(upstreamURL string, secretSource SecretSource, cfg *config.Config) (*httputil.ReverseProxy, error) {
 	parsed, err := url.Parse(upstreamURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid amp upstream url: %w", err)
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(parsed)
+	proxy.Transport = egress.WrapRoundTripper(proxy.Transport, ampProxyEgressOptions(cfg, upstreamURL))
 	originalDirector := proxy.Director
 
 	// Modify outgoing requests to inject API key and fix routing
@@ -71,7 +78,7 @@ func createReverseProxy(upstreamURL string, secretSource SecretSource) (*httputi
 		originalDirector(req)
 		req.Host = parsed.Host
 
-		// Remove client's Authorization header - it was only used for CLI Proxy API authentication
+		// Remove client's Authorization header - it was only used for CornHub authentication
 		// We will set our own Authorization using the configured upstream-api-key
 		req.Header.Del("Authorization")
 		req.Header.Del("X-Api-Key")
@@ -200,6 +207,23 @@ func createReverseProxy(upstreamURL string, secretSource SecretSource) (*httputi
 	}
 
 	return proxy, nil
+}
+
+func ampProxyEgressOptions(cfg *config.Config, upstreamURL string) egress.EvalOptions {
+	opts := egress.ProviderEvalOptions(cfg, nil, egress.TargetKindProviderCall)
+	opts.ProviderID = "amp"
+	if host := hostFromURL(upstreamURL); host != "" {
+		opts.AllowedHosts = append(opts.AllowedHosts, host)
+	}
+	return opts
+}
+
+func hostFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed == nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Hostname())
 }
 
 // isStreamingResponse detects if the response is streaming (SSE only)

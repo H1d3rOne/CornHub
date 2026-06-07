@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/translator/gemini/common"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
+	"github.com/H1d3rOne/CornHub/v7/internal/translator/gemini/common"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"

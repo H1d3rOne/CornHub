@@ -122,3 +122,67 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_DefersMessageUntil
 		t.Fatalf("messages.3.content = %q, want %q", got, "next")
 	}
 }
+
+func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_PreservesBuiltinTools(t *testing.T) {
+	raw := []byte(`{
+		"input":"search before answering",
+		"tools":[
+			{"type":"web_search","search_context_size":"low"},
+			{"type":"file_search","vector_store_ids":["vs_123"]},
+			{"type":"function","name":"lookup","description":"Lookup data","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}
+		]
+	}`)
+
+	out := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5.4", raw, false)
+	t.Logf("output json:\n%s", prettyJSONForTest(out))
+
+	tools := gjson.GetBytes(out, "tools")
+	if got := len(tools.Array()); got != 3 {
+		t.Fatalf("tools count = %d, want %d: %s", got, 3, string(out))
+	}
+	if got := tools.Get("0.type").String(); got != "web_search" {
+		t.Fatalf("tools.0.type = %q, want web_search: %s", got, string(out))
+	}
+	if got := tools.Get("0.search_context_size").String(); got != "low" {
+		t.Fatalf("tools.0.search_context_size = %q, want low: %s", got, string(out))
+	}
+	if got := tools.Get("1.type").String(); got != "file_search" {
+		t.Fatalf("tools.1.type = %q, want file_search: %s", got, string(out))
+	}
+	if got := tools.Get("1.vector_store_ids.0").String(); got != "vs_123" {
+		t.Fatalf("tools.1.vector_store_ids.0 = %q, want vs_123: %s", got, string(out))
+	}
+	if got := tools.Get("2.type").String(); got != "function" {
+		t.Fatalf("tools.2.type = %q, want function: %s", got, string(out))
+	}
+	if got := tools.Get("2.function.name").String(); got != "lookup" {
+		t.Fatalf("tools.2.function.name = %q, want lookup: %s", got, string(out))
+	}
+	if got := tools.Get("2.function.parameters.properties.q.type").String(); got != "string" {
+		t.Fatalf("tools.2.function parameter type = %q, want string: %s", got, string(out))
+	}
+}
+
+func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_PreservesObjectToolChoice(t *testing.T) {
+	raw := []byte(`{
+		"input":"call the selected tool",
+		"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"web_search"},{"type":"function","name":"lookup"}]}
+	}`)
+
+	out := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("gpt-5.4", raw, false)
+	t.Logf("output json:\n%s", prettyJSONForTest(out))
+
+	choice := gjson.GetBytes(out, "tool_choice")
+	if !choice.IsObject() {
+		t.Fatalf("tool_choice should stay an object: %s", string(out))
+	}
+	if got := choice.Get("type").String(); got != "allowed_tools" {
+		t.Fatalf("tool_choice.type = %q, want allowed_tools: %s", got, string(out))
+	}
+	if got := choice.Get("tools.0.type").String(); got != "web_search" {
+		t.Fatalf("tool_choice.tools.0.type = %q, want web_search: %s", got, string(out))
+	}
+	if got := choice.Get("tools.1.name").String(); got != "lookup" {
+		t.Fatalf("tool_choice.tools.1.name = %q, want lookup: %s", got, string(out))
+	}
+}

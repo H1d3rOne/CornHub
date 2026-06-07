@@ -1,4 +1,4 @@
-// Package config provides configuration management for the CLI Proxy API server.
+// Package config provides configuration management for the CornHub server.
 // It handles loading and parsing YAML configuration files, and provides structured
 // access to application settings including server port, debug settings, proxy
 // configuration, and API keys.
@@ -9,19 +9,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"syscall"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	DefaultPanelGitHubRepository = "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
+	DefaultPanelGitHubRepository = ""
 	DefaultPprofAddr             = "127.0.0.1:8316"
 )
 
@@ -144,7 +146,104 @@ type Config struct {
 	// Traffic configures client-side request/response interception and rewriting.
 	Traffic TrafficConfig `yaml:"traffic" json:"traffic"`
 
+	// Security configures AI security gateway enforcement and management safety controls.
+	Security SecurityConfig `yaml:"security" json:"security"`
+
+	// ProxyPool defines named proxy entries that can be referenced from
+	// per-credential proxy-url fields via "pool:<name>".
+	ProxyPool []ProxyPoolEntry `yaml:"proxy-pool,omitempty" json:"proxy-pool,omitempty"`
+
 	legacyMigrationPending bool `yaml:"-" json:"-"`
+}
+
+// ProxyPoolEntry is a named proxy reference used by the proxy pool.
+type ProxyPoolEntry struct {
+	// Name uniquely identifies the proxy entry within the pool.
+	Name string `yaml:"name" json:"name"`
+	// URL is the proxy URL (socks5://, socks5h://, http://, https://).
+	URL string `yaml:"url" json:"url"`
+	// Description is an optional human-readable description.
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// SecurityConfig configures AI security gateway enforcement.
+type SecurityConfig struct {
+	// Mode controls security enforcement. Empty and monitor preserve compatibility.
+	Mode string `yaml:"mode" json:"mode"`
+	// Egress configures outbound network policy.
+	Egress SecurityEgressConfig `yaml:"egress" json:"egress"`
+	// HostProbe configures optional host-level outbound process monitoring.
+	HostProbe SecurityHostProbeConfig `yaml:"host-probe" json:"host-probe"`
+	// Alerts configures security alert history and optional redacted delivery.
+	Alerts SecurityAlertsConfig `yaml:"alerts" json:"alerts"`
+	// Relay configures signed upstream relay provenance verification.
+	Relay SecurityRelayConfig `yaml:"relay" json:"relay"`
+	// ShadowReplay configures operator-controlled direct-provider replay.
+	ShadowReplay SecurityShadowReplayConfig `yaml:"shadow-replay" json:"shadow-replay"`
+	// Management configures high-risk management operations.
+	Management SecurityManagementConfig `yaml:"management" json:"management"`
+}
+
+// SecurityEgressConfig configures outbound allowlists and network blocking.
+type SecurityEgressConfig struct {
+	DenyPrivateNetwork bool     `yaml:"deny-private-network" json:"deny-private-network"`
+	DenyMetadata       bool     `yaml:"deny-metadata" json:"deny-metadata"`
+	DenyUnregistered   bool     `yaml:"deny-unregistered" json:"deny-unregistered"`
+	AllowedHosts       []string `yaml:"allowed-hosts" json:"allowed-hosts"`
+	AllowedSchemes     []string `yaml:"allowed-schemes" json:"allowed-schemes"`
+}
+
+// SecurityHostProbeConfig configures optional host-level outbound monitoring.
+// It is disabled by default and records sanitized process/connection findings only.
+type SecurityHostProbeConfig struct {
+	Enabled                   bool     `yaml:"enabled" json:"enabled"`
+	IntervalSeconds           int      `yaml:"interval-seconds" json:"interval-seconds"`
+	CommandTimeoutSeconds     int      `yaml:"command-timeout-seconds" json:"command-timeout-seconds"`
+	DenyPrivateNetwork        bool     `yaml:"deny-private-network" json:"deny-private-network"`
+	DenyMetadata              bool     `yaml:"deny-metadata" json:"deny-metadata"`
+	DenyUnregistered          bool     `yaml:"deny-unregistered" json:"deny-unregistered"`
+	AllowedHosts              []string `yaml:"allowed-hosts" json:"allowed-hosts"`
+	AllowedProcesses          []string `yaml:"allowed-processes" json:"allowed-processes"`
+	HighRiskProcesses         []string `yaml:"high-risk-processes" json:"high-risk-processes"`
+	InspectProcessArgs        bool     `yaml:"inspect-process-args" json:"inspect-process-args"`
+	AlertSound                bool     `yaml:"alert-sound" json:"alert-sound"`
+	AlertSoundCooldownSeconds int      `yaml:"alert-sound-cooldown-seconds" json:"alert-sound-cooldown-seconds"`
+	MaxEvents                 int      `yaml:"max-events" json:"max-events"`
+	DedupeSeconds             int      `yaml:"dedupe-seconds" json:"dedupe-seconds"`
+}
+
+// SecurityAlertsConfig configures security alert history and delivery.
+type SecurityAlertsConfig struct {
+	MaxEvents int                        `yaml:"max-events" json:"max-events"`
+	Webhook   SecurityAlertWebhookConfig `yaml:"webhook" json:"webhook"`
+}
+
+// SecurityAlertWebhookConfig configures optional redacted alert webhooks.
+type SecurityAlertWebhookConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	URL             string `yaml:"url" json:"url"`
+	CooldownSeconds int    `yaml:"cooldown-seconds" json:"cooldown-seconds"`
+}
+
+// SecurityRelayConfig configures signed upstream relay verification.
+type SecurityRelayConfig struct {
+	Required            bool                     `yaml:"required" json:"required"`
+	MaxClockSkewSeconds int                      `yaml:"max-clock-skew-seconds" json:"max-clock-skew-seconds"`
+	NonceWindowSeconds  int                      `yaml:"nonce-window-seconds" json:"nonce-window-seconds"`
+	PublicKeys          []SecurityRelayPublicKey `yaml:"public-keys" json:"public-keys"`
+}
+
+// SecurityRelayPublicKey is a trusted Ed25519 relay public key.
+type SecurityRelayPublicKey struct {
+	KeyID     string `yaml:"key-id" json:"key-id"`
+	PublicKey string `yaml:"public-key" json:"public-key"`
+}
+
+// SecurityManagementConfig configures high-risk management API actions.
+type SecurityManagementConfig struct {
+	APICallMode             string `yaml:"api-call-mode" json:"api-call-mode"`
+	APICallMaxResponseBytes int64  `yaml:"api-call-max-response-bytes" json:"api-call-max-response-bytes"`
+	AllowRawConfigExport    bool   `yaml:"allow-raw-config-export" json:"allow-raw-config-export"`
 }
 
 // TrafficConfig configures the mitm-style client-side traffic feature.
@@ -157,6 +256,17 @@ type TrafficConfig struct {
 	PersistToDisk bool `yaml:"persist-to-disk" json:"persist-to-disk"`
 	// Rules are the rewrite rules applied to matching requests/responses.
 	Rules []traffic.Rule `yaml:"rules" json:"rules"`
+	// Detection configures prompt/context-injection scanning over captured traffic.
+	Detection DetectionConfig `yaml:"detection" json:"detection"`
+}
+
+// DetectionConfig configures Guard prompt/context-injection detection. Built-in
+// detectors ship in code; only user-defined rules are stored here.
+type DetectionConfig struct {
+	// Enabled toggles real-time injection detection on the request/response path.
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// Rules are user-defined detectors merged with the built-in rule set.
+	Rules []traffic.DetectionRule `yaml:"rules" json:"rules"`
 }
 
 // ClaudeHeaderDefaults configures default header values injected into Claude API requests.
@@ -732,6 +842,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	// Sanitize generic providers.
 	cfg.SanitizeProviders()
 
+	// Sanitize proxy pool entries.
+	cfg.SanitizeProxyPool()
+
 	// Normalize OAuth provider model exclusion map.
 	cfg.OAuthExcludedModels = NormalizeOAuthExcludedModels(cfg.OAuthExcludedModels)
 
@@ -740,6 +853,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	// Validate raw payload rules and drop invalid entries.
 	cfg.SanitizePayloadRules()
+
+	// Normalize security gateway runtime configuration.
+	cfg.SanitizeSecurityConfig()
 
 	// NOTE: Legacy migration persistence is intentionally disabled together with
 	// startup legacy migration to keep startup read-only for config.yaml.
@@ -962,6 +1078,77 @@ func (cfg *Config) SanitizeGeminiKeys() {
 		out = append(out, entry)
 	}
 	cfg.GeminiKey = out
+}
+
+// SanitizeProxyPool normalizes named proxy entries and installs the proxy resolver.
+func (cfg *Config) SanitizeProxyPool() {
+	if cfg == nil {
+		proxyutil.SetResolver(nil)
+		return
+	}
+	if len(cfg.ProxyPool) == 0 {
+		proxyutil.SetResolver(cfg.ResolveProxyURL)
+		return
+	}
+	seen := make(map[string]struct{}, len(cfg.ProxyPool))
+	out := cfg.ProxyPool[:0]
+	for i := range cfg.ProxyPool {
+		entry := cfg.ProxyPool[i]
+		entry.Name = strings.TrimSpace(entry.Name)
+		entry.URL = strings.TrimSpace(entry.URL)
+		entry.Description = strings.TrimSpace(entry.Description)
+		if entry.Name == "" || entry.URL == "" {
+			continue
+		}
+		nameKey := strings.ToLower(entry.Name)
+		if _, ok := seen[nameKey]; ok {
+			continue
+		}
+		parsedURL, errParse := url.Parse(entry.URL)
+		if errParse != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+			continue
+		}
+		switch parsedURL.Scheme {
+		case "socks5", "socks5h", "http", "https":
+		default:
+			continue
+		}
+		seen[nameKey] = struct{}{}
+		out = append(out, entry)
+	}
+	cfg.ProxyPool = out
+	proxyutil.SetResolver(cfg.ResolveProxyURL)
+}
+
+// ResolveProxyURL resolves pool:<name> or bare proxy pool names to concrete URLs.
+func (cfg *Config) ResolveProxyURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || cfg == nil || len(cfg.ProxyPool) == 0 {
+		return trimmed, false
+	}
+	if strings.EqualFold(trimmed, "direct") || strings.EqualFold(trimmed, "none") {
+		return trimmed, false
+	}
+	name := trimmed
+	if strings.HasPrefix(strings.ToLower(name), "pool:") {
+		name = strings.TrimSpace(name[len("pool:"):])
+	} else if parsedURL, errParse := url.Parse(trimmed); errParse == nil && parsedURL.Scheme != "" {
+		return trimmed, false
+	}
+	if name == "" {
+		return trimmed, false
+	}
+	for i := range cfg.ProxyPool {
+		entry := cfg.ProxyPool[i]
+		if strings.EqualFold(strings.TrimSpace(entry.Name), name) {
+			urlValue := strings.TrimSpace(entry.URL)
+			if urlValue == "" {
+				return trimmed, false
+			}
+			return urlValue, true
+		}
+	}
+	return trimmed, false
 }
 
 func normalizeModelPrefix(prefix string) string {

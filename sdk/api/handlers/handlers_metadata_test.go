@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"net/http/httptest"
 	"testing"
 
-	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	coreexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	"github.com/gin-gonic/gin"
 	"golang.org/x/net/context"
 )
 
@@ -36,5 +39,34 @@ func TestSetReasoningEffortMetadataSupportsOpenAIResponses(t *testing.T) {
 
 	if got := meta[coreexecutor.ReasoningEffortMetadataKey]; got != "medium" {
 		t.Fatalf("ReasoningEffortMetadataKey = %v, want %q", got, "medium")
+	}
+}
+
+func TestProvenanceRouteBindingMetadataRecordsSelectedAuth(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	ctx := context.WithValue(context.Background(), "gin", ginCtx)
+
+	recordProvenanceRouteBinding(ctx, []string{"codex"}, "client-model", "resolved-model")
+	meta := requestExecutionMetadata(ctx)
+	attachProvenanceSelectedAuthCallback(ctx, meta, []string{"codex"})
+
+	callback, ok := meta[coreexecutor.SelectedAuthCallbackMetadataKey].(func(string))
+	if !ok || callback == nil {
+		t.Fatal("selected auth callback was not attached")
+	}
+	callback("auth-secret")
+
+	value, exists := ginCtx.Get(provenance.BindingGinKey)
+	if !exists {
+		t.Fatal("provenance binding not stored in gin context")
+	}
+	binding := provenance.BindingFromValue(value)
+	if binding.RequestedModel != "client-model" || binding.ResolvedModel != "resolved-model" {
+		t.Fatalf("model binding = requested %q resolved %q", binding.RequestedModel, binding.ResolvedModel)
+	}
+	if binding.ProviderBindingID == "" || binding.ProviderBindingID == "codex:auth:auth-secret" {
+		t.Fatalf("provider binding id missing or leaked raw auth id: %q", binding.ProviderBindingID)
 	}
 }

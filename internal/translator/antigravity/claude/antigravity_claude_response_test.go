@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/cache"
+	"github.com/H1d3rOne/CornHub/v7/internal/cache"
 )
 
 // ============================================================================

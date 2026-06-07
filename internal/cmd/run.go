@@ -1,4 +1,4 @@
-// Package cmd provides command-line interface functionality for the CLI Proxy API server.
+// Package cmd provides command-line interface functionality for the CornHub server.
 // It includes authentication flows for various AI service providers, service startup,
 // and other command-line operations.
 package cmd
@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/api"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy"
+	"github.com/H1d3rOne/CornHub/v7/internal/api"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/redisqueue"
+	"github.com/H1d3rOne/CornHub/v7/sdk/cornhub"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -25,7 +28,8 @@ import (
 //   - configPath: The path to the configuration file
 //   - localPassword: Optional password accepted for local management requests
 func StartService(cfg *config.Config, configPath string, localPassword string) {
-	builder := cliproxy.NewBuilder().
+	configureUsageStatsPersistence(configPath)
+	builder := cornhub.NewBuilder().
 		WithConfig(cfg).
 		WithConfigPath(configPath).
 		WithLocalManagementPassword(localPassword)
@@ -58,7 +62,8 @@ func StartService(cfg *config.Config, configPath string, localPassword string) {
 // StartServiceBackground starts the proxy service in a background goroutine
 // and returns a cancel function for shutdown and a done channel.
 func StartServiceBackground(cfg *config.Config, configPath string, localPassword string) (cancel func(), done <-chan struct{}) {
-	builder := cliproxy.NewBuilder().
+	configureUsageStatsPersistence(configPath)
+	builder := cornhub.NewBuilder().
 		WithConfig(cfg).
 		WithConfigPath(configPath).
 		WithLocalManagementPassword(localPassword)
@@ -81,6 +86,15 @@ func StartServiceBackground(cfg *config.Config, configPath string, localPassword
 	}()
 
 	return cancelFn, doneCh
+}
+
+func configureUsageStatsPersistence(configPath string) {
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		redisqueue.SetUsageStatsPersistencePath("")
+		return
+	}
+	redisqueue.SetUsageStatsPersistencePath(filepath.Join(filepath.Dir(configPath), "usage-stats.json"))
 }
 
 // WaitForCloudDeploy waits indefinitely for shutdown signals in cloud deploy mode

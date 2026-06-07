@@ -11,17 +11,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/interfaces"
+	requestlogging "github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	securityaudit "github.com/H1d3rOne/CornHub/v7/internal/security/audit"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/contract"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/identity"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/pdp"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
+	"github.com/H1d3rOne/CornHub/v7/internal/thinking"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/sdk/api/handlers"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	requestlogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -302,6 +309,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		// )
 		wsTimelineLog.BeginRequest()
 		wsTimelineLog.Append("request", payload, time.Now())
+		blockedByGuard, errGuard := h.guardResponsesWebsocketPayload(c, conn, wsTimelineLog, payload)
+		if errGuard != nil {
+			wsTerminateErr = errGuard
+			return
+		}
+		if blockedByGuard {
+			continue
+		}
 
 		allowIncrementalInputWithPreviousResponseID := false
 		if pinnedAuthID != "" {
@@ -392,7 +407,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 
 		modelName := gjson.GetBytes(requestJSON, "model").String()
 		cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
-		cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
+		cliCtx = cornhubexecutor.WithDownstreamWebsocket(cliCtx)
 		cliCtx = handlers.WithExecutionSessionID(cliCtx, passthroughSessionID)
 		if pinnedAuthID != "" {
 			cliCtx = handlers.WithPinnedAuthID(cliCtx, pinnedAuthID)
@@ -428,6 +443,286 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		lastResponseOutput = completedOutput
 	}
+}
+
+func (h *OpenAIResponsesAPIHandler) guardResponsesWebsocketPayload(c *gin.Context, conn *websocket.Conn, wsTimelineLog websocketTimelineAppender, payload []byte) (bool, error) {
+	mgr := responsesWebsocketTrafficManager(c, h)
+	if mgr == nil || !mgr.DetectionEnabled() || len(payload) == 0 {
+		return false, nil
+	}
+	findings := mgr.Detect(traffic.PhaseRequest, string(payload))
+	if len(findings) == 0 {
+		return false, nil
+	}
+	provider := responsesWebsocketGuardProvider(payload)
+	findings, blocked := decideResponsesWebsocketGuardFindings(c, findings, provider)
+	responseBody := []byte(nil)
+	if blocked {
+		responseBody = responsesWebsocketGuardBlockedPayload()
+		markAPIResponseTimestamp(c)
+		if errWrite := writeResponsesWebsocketPayload(conn, wsTimelineLog, responseBody, time.Now()); errWrite != nil {
+			return true, errWrite
+		}
+	}
+	recordResponsesWebsocketGuardEntry(mgr, c, provider, payload, responseBody, blocked, findings)
+	return blocked, nil
+}
+
+func responsesWebsocketTrafficManager(c *gin.Context, h *OpenAIResponsesAPIHandler) *traffic.Manager {
+	if c != nil {
+		if value, exists := c.Get(traffic.ManagerGinKey); exists {
+			if mgr, ok := value.(*traffic.Manager); ok {
+				return mgr
+			}
+		}
+	}
+	if h != nil && h.BaseAPIHandler != nil {
+		return h.BaseAPIHandler.TrafficManager
+	}
+	return nil
+}
+
+func responsesWebsocketGuardProvider(payload []byte) string {
+	modelName := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
+	if modelName != "" {
+		resolved := util.ResolveAutoModel(thinking.ParseSuffix(modelName).ModelName)
+		providers := util.GetProviderName(resolved)
+		if len(providers) == 1 && strings.TrimSpace(providers[0]) != "" {
+			return strings.TrimSpace(providers[0])
+		}
+	}
+	return "codex_websocket"
+}
+
+func decideResponsesWebsocketGuardFindings(c *gin.Context, findings []traffic.Detection, provider string) ([]traffic.Detection, bool) {
+	if len(findings) == 0 {
+		return findings, false
+	}
+	ctx := responsesWebsocketSecurityContext(c)
+	path := responsesWebsocketRequestPath(c)
+	bus := securityaudit.Default
+	bridge := pdp.NewLocalBridge(bus)
+	out := make([]traffic.Detection, len(findings))
+	blocked := false
+	for i := range findings {
+		detection := findings[i]
+		finding := responsesWebsocketContractFinding(detection)
+		decision := responsesWebsocketGuardDecision(detection, finding)
+		decision = bridge.Decide(ctx, pdp.DecisionInput{
+			Stage:    finding.Stage,
+			Decision: decision,
+			Metadata: contract.SecurityMetadata{
+				"guard_phase": traffic.PhaseRequest,
+				"method":      "WEBSOCKET",
+				"provider":    provider,
+				"route":       path,
+			},
+		})
+		pdp.PublishDetectorFinding(ctx, bus, decision, finding)
+		detection.FindingID = finding.FindingID
+		detection.PolicyDecisionID = decision.DecisionID
+		detection.PolicyAction = string(decision.Action)
+		detection.Enforced = decision.IsDeny() && decision.Enforced()
+		out[i] = detection
+		if detection.Enforced {
+			blocked = true
+		}
+	}
+	return out, blocked
+}
+
+func responsesWebsocketContractFinding(d traffic.Detection) contract.DetectorFinding {
+	findingID := strings.TrimSpace(d.FindingID)
+	if findingID == "" {
+		findingID = "guard-" + redact.Fingerprint(strings.Join([]string{traffic.PhaseRequest, d.RuleName, d.Snippet}, "|"))
+	}
+	labels := append([]string(nil), d.Labels...)
+	if d.Category != "" && !responsesWebsocketContainsString(labels, d.Category) {
+		labels = append(labels, d.Category)
+	}
+	metadata := contract.SecurityMetadata{
+		"category":   d.Category,
+		"confidence": fmt.Sprintf("%.2f", d.Confidence),
+		"builtin":    fmt.Sprintf("%t", d.Builtin),
+		"transport":  "websocket",
+	}
+	return contract.DetectorFinding{
+		FindingID:       findingID,
+		Source:          responsesWebsocketFirstNonEmpty(d.Source, "traffic_body"),
+		Detector:        "guard_injection",
+		DetectorID:      "traffic.guard_injection",
+		RuleID:          d.RuleName,
+		RuleName:        d.RuleName,
+		Phase:           traffic.PhaseRequest,
+		Stage:           contract.PEPStageRequestDetector,
+		Level:           d.Level,
+		Severity:        responsesWebsocketGuardSeverity(d.Level),
+		ActionHint:      d.Action,
+		Message:         d.Message,
+		RedactedSnippet: d.Snippet,
+		SnippetHash:     redact.Fingerprint(d.Snippet),
+		EvidenceHash:    redact.Fingerprint(strings.Join([]string{traffic.PhaseRequest, d.RuleName, d.Snippet}, "|")),
+		Labels:          labels,
+		Streaming:       true,
+		Redacted:        true,
+		Metadata:        metadata,
+	}
+}
+
+func responsesWebsocketGuardDecision(d traffic.Detection, finding contract.DetectorFinding) contract.PolicyDecision {
+	blockHint := strings.EqualFold(strings.TrimSpace(d.Action), traffic.ActionBlock)
+	action := contract.DecisionActionMonitor
+	mode := contract.EnforcementModeMonitor
+	allowed := true
+	reasonCode := "guard_injection_detected"
+	obligations := []string{"audit"}
+	if blockHint {
+		action = contract.DecisionActionDeny
+		mode = contract.EnforcementModeEnforce
+		allowed = false
+		reasonCode = "guard_injection_blocked"
+		obligations = append(obligations, "block")
+	}
+	return contract.PolicyDecision{
+		SchemaVersion:    pdp.DefaultDecisionSchemaVersion,
+		Stage:            finding.Stage,
+		PEPLayer:         finding.Stage,
+		Action:           action,
+		Phase:            traffic.PhaseRequest,
+		Mode:             mode,
+		Allowed:          allowed,
+		Severity:         finding.Severity,
+		Reason:           fmt.Sprintf("websocket guard injection rule matched: %s", d.RuleName),
+		ReasonCodes:      []string{reasonCode},
+		MatchedRules:     []string{d.RuleName},
+		FindingIDs:       []string{finding.FindingID},
+		Findings:         []contract.DetectorFinding{finding},
+		Obligations:      obligations,
+		ObligationStatus: "satisfied",
+		EvaluatedAt:      time.Now().UTC(),
+		Metadata: contract.SecurityMetadata{
+			"category":   d.Category,
+			"confidence": fmt.Sprintf("%.2f", d.Confidence),
+			"source":     finding.Source,
+			"transport":  "websocket",
+		},
+	}
+}
+
+func responsesWebsocketSecurityContext(c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return context.Background()
+	}
+	if _, ok := identity.GatewayContextFromContext(c.Request.Context()); ok {
+		return c.Request.Context()
+	}
+	requestID := requestlogging.GetGinRequestID(c)
+	if requestID == "" {
+		requestID = requestlogging.GenerateRequestID()
+		requestlogging.SetGinRequestID(c, requestID)
+		c.Request = c.Request.WithContext(requestlogging.WithRequestID(c.Request.Context(), requestID))
+	}
+	route := strings.TrimSpace(c.FullPath())
+	if route == "" {
+		route = responsesWebsocketRequestPath(c)
+	}
+	envelope := contract.SecurityEnvelope{
+		SchemaVersion:  "security.envelope.v1",
+		RequestID:      requestID,
+		TraceID:        requestID,
+		CreatedAt:      time.Now().UTC(),
+		SourceIP:       c.ClientIP(),
+		UserAgentHash:  redact.Fingerprint(c.Request.UserAgent()),
+		Protocol:       c.Request.Proto,
+		Route:          route,
+		Method:         c.Request.Method,
+		RequestClass:   "websocket",
+		TrustedSource:  "gateway",
+		Provenance:     "codex_websocket_detector",
+		ContentSize:    c.Request.ContentLength,
+		ContentHashAlg: "none",
+	}
+	gatewayContext := contract.GatewayContext{
+		Envelope:      envelope,
+		AuditStreamID: requestID,
+		CreatedAt:     envelope.CreatedAt,
+	}
+	c.Request = c.Request.WithContext(identity.WithGatewayContext(c.Request.Context(), gatewayContext))
+	return c.Request.Context()
+}
+
+func recordResponsesWebsocketGuardEntry(mgr *traffic.Manager, c *gin.Context, provider string, requestBody []byte, responseBody []byte, blocked bool, findings []traffic.Detection) {
+	if mgr == nil {
+		return
+	}
+	status := http.StatusSwitchingProtocols
+	if blocked {
+		status = http.StatusForbidden
+	}
+	entry := &traffic.Entry{
+		ID:           mgr.NextID(),
+		Timestamp:    time.Now().UnixMilli(),
+		Method:       "WEBSOCKET",
+		Path:         responsesWebsocketRequestPath(c),
+		Provider:     provider,
+		Status:       status,
+		ReqHeaders:   responsesWebsocketRequestHeaders(c),
+		ReqBody:      string(requestBody),
+		ReqBodyHash:  provenance.BodyDigest(requestBody),
+		RespHeaders:  map[string][]string{"Content-Type": {"application/json"}},
+		RespBody:     string(responseBody),
+		RespBodyHash: provenance.BodyDigest(responseBody),
+		Streaming:    true,
+		Findings:     findings,
+	}
+	mgr.Record(entry)
+}
+
+func responsesWebsocketRequestPath(c *gin.Context) string {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return "/v1/responses"
+	}
+	return strings.TrimSpace(c.Request.URL.Path)
+}
+
+func responsesWebsocketRequestHeaders(c *gin.Context) map[string][]string {
+	if c == nil || c.Request == nil {
+		return map[string][]string{}
+	}
+	return traffic.HeaderMap(c.Request.Header)
+}
+
+func responsesWebsocketGuardBlockedPayload() []byte {
+	return []byte(`{"type":"error","status":403,"error":{"message":"request blocked by guard injection rule","type":"guard_injection_blocked"}}`)
+}
+
+func responsesWebsocketGuardSeverity(level string) string {
+	if strings.EqualFold(strings.TrimSpace(level), traffic.LevelWarning) {
+		return "warning"
+	}
+	return "notice"
+}
+
+func responsesWebsocketFirstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func responsesWebsocketContainsString(values []string, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return true
+	}
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func websocketClientAddress(c *gin.Context) string {
@@ -549,7 +844,7 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 	// directly, the input already carries the canonical history. In that case,
 	// skip merging with stale lastRequest/lastResponseOutput to avoid breaking
 	// function_call / function_call_output pairings.
-	// See: https://github.com/router-for-me/CLIProxyAPI/issues/2207
+	// See: https://github.com/H1d3rOne/CornHub/issues/2207
 	var mergedInput string
 	if allowCompactionReplayBypass && inputContainsFullTranscript(nextInput) {
 		log.Infof("responses websocket: full transcript detected, skipping stale merge (input items=%d)", len(nextInput.Array()))

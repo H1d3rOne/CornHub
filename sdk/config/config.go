@@ -1,10 +1,10 @@
 // Package config provides the public SDK configuration API.
 //
 // It re-exports the server configuration types and helpers so external projects can
-// embed CLIProxyAPI without importing internal packages.
+// embed CornHub without importing internal packages.
 package config
 
-import internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+import internalconfig "github.com/H1d3rOne/CornHub/v7/internal/config"
 
 type SDKConfig = internalconfig.SDKConfig
 
@@ -28,6 +28,7 @@ type VertexCompatModel = internalconfig.VertexCompatModel
 type Provider = internalconfig.Provider
 type ProviderAPIKey = internalconfig.ProviderAPIKey
 type ProviderModel = internalconfig.ProviderModel
+type ProxyPoolEntry = internalconfig.ProxyPoolEntry
 type OpenAICompatibility = internalconfig.OpenAICompatibility
 type OpenAICompatibilityAPIKey = internalconfig.OpenAICompatibilityAPIKey
 type OpenAICompatibilityModel = internalconfig.OpenAICompatibilityModel

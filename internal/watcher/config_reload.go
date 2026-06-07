@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/diff"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/internal/watcher/diff"
 	"gopkg.in/yaml.v3"
 
 	log "github.com/sirupsen/logrus"
@@ -53,10 +53,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 	sum := sha256.Sum256(data)
 	newHash := hex.EncodeToString(sum[:])
 
-	w.clientsMutex.RLock()
-	currentHash := w.lastConfigHash
-	w.clientsMutex.RUnlock()
-
+	currentHash := w.getConfigHash()
 	if currentHash != "" && currentHash == newHash {
 		log.Debugf("config file content unchanged (hash match), skipping reload")
 		return
@@ -70,9 +67,7 @@ func (w *Watcher) reloadConfigIfChanged() {
 		} else if errRead != nil {
 			log.WithError(errRead).Debug("failed to compute updated config hash after reload")
 		}
-		w.clientsMutex.Lock()
-		w.lastConfigHash = finalHash
-		w.clientsMutex.Unlock()
+		w.setConfigHash(finalHash)
 		w.persistConfigAsync()
 	}
 }

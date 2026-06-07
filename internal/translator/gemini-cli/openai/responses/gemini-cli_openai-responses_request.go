@@ -1,8 +1,8 @@
 package responses
 
 import (
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/gemini-cli/gemini"
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/gemini/openai/responses"
+	. "github.com/H1d3rOne/CornHub/v7/internal/translator/gemini-cli/gemini"
+	. "github.com/H1d3rOne/CornHub/v7/internal/translator/gemini/openai/responses"
 )
 
 func ConvertOpenAIResponsesRequestToGeminiCLI(modelName string, inputRawJSON []byte, stream bool) []byte {

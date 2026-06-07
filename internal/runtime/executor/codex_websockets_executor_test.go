@@ -10,13 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	sdkconfig "github.com/H1d3rOne/CornHub/v7/sdk/config"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	cornhubexecutor "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	sdktranslator "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
-	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
 
@@ -69,12 +70,12 @@ func TestCodexWebsocketsExecutePreservesPreviousResponseIDUpstream(t *testing.T)
 	defer server.Close()
 
 	exec := NewCodexWebsocketsExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "sk-test", "base_url": server.URL}}
-	req := cliproxyexecutor.Request{
+	auth := &cornhubauth.Auth{Attributes: map[string]string{"api_key": "sk-test", "base_url": server.URL}}
+	req := cornhubexecutor.Request{
 		Model:   "gpt-5-codex",
 		Payload: []byte(`{"model":"gpt-5-codex","previous_response_id":"resp-1","input":[{"type":"message","id":"msg-1"}]}`),
 	}
-	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("codex")}
+	opts := cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("codex")}
 
 	if _, err := exec.Execute(context.Background(), auth, req, opts); err != nil {
 		t.Fatalf("Execute() error = %v", err)
@@ -151,6 +152,51 @@ func TestCodexWebsocketsUpstreamDisconnectChanSignalsOnInvalidate(t *testing.T) 
 	}
 }
 
+func TestCodexWebsocketEgressDenyDoesNotDial(t *testing.T) {
+	exec := NewCodexWebsocketsExecutor(&config.Config{
+		Security: config.SecurityConfig{
+			Mode: "enforce",
+			Egress: config.SecurityEgressConfig{
+				DenyUnregistered: true,
+				AllowedHosts:     []string{"api.example.test"},
+				AllowedSchemes:   []string{"wss"},
+			},
+		},
+	})
+
+	_, _, err := exec.dialCodexWebsocket(context.Background(), &cornhubauth.Auth{Provider: "codex", ID: "cred-1"}, "wss://evil.example.test/responses", nil)
+	var denied egress.DeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected DeniedError, got %v", err)
+	}
+	if denied.Target.TargetKind != egress.TargetKindProviderWebSocket {
+		t.Fatalf("target kind = %q, want websocket", denied.Target.TargetKind)
+	}
+}
+
+func TestCodexWebsocketEgressResolvesPrivateHostBeforeDial(t *testing.T) {
+	exec := NewCodexWebsocketsExecutor(&config.Config{
+		Security: config.SecurityConfig{
+			Mode: "enforce",
+			Egress: config.SecurityEgressConfig{
+				DenyPrivateNetwork: true,
+				DenyUnregistered:   true,
+				AllowedHosts:       []string{"localhost"},
+				AllowedSchemes:     []string{"wss"},
+			},
+		},
+	})
+
+	_, _, err := exec.dialCodexWebsocket(context.Background(), &cornhubauth.Auth{Provider: "codex", ID: "cred-1"}, "wss://localhost/responses", nil)
+	var denied egress.DeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected DeniedError, got %v", err)
+	}
+	if denied.Target.ResolvedIP == "" || denied.Target.IPClass == egress.IPClassUnknown {
+		t.Fatalf("expected resolved private target, got %#v", denied.Target)
+	}
+}
+
 func TestApplyCodexWebsocketHeadersDefaultsToCurrentResponsesBeta(t *testing.T) {
 	headers := applyCodexWebsocketHeaders(context.Background(), http.Header{}, nil, "", nil)
 
@@ -187,7 +233,7 @@ func TestApplyCodexWebsocketHeadersDefaultsToCurrentResponsesBeta(t *testing.T) 
 }
 
 func TestApplyCodexWebsocketHeadersPassesThroughClientIdentityHeaders(t *testing.T) {
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -232,7 +278,7 @@ func TestApplyCodexWebsocketHeadersUsesConfigDefaultsForOAuth(t *testing.T) {
 			BetaFeatures: "feature-a,feature-b",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -257,7 +303,7 @@ func TestApplyCodexWebsocketHeadersPrefersExistingHeadersOverClientAndConfig(t *
 			BetaFeatures: "config-beta",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -286,7 +332,7 @@ func TestApplyCodexWebsocketHeadersConfigUserAgentOverridesClientHeader(t *testi
 			BetaFeatures: "config-beta",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -312,7 +358,7 @@ func TestApplyCodexWebsocketHeadersIgnoresConfigForAPIKeyAuth(t *testing.T) {
 			BetaFeatures: "config-beta",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider:   "codex",
 		Attributes: map[string]string{"api_key": "sk-test"},
 	}
@@ -331,7 +377,7 @@ func TestApplyCodexWebsocketHeadersIgnoresConfigForAPIKeyAuth(t *testing.T) {
 }
 
 func TestApplyCodexWebsocketHeadersPreservesExplicitAPIKeyUserAgent(t *testing.T) {
-	auth := &cliproxyauth.Auth{Provider: "codex", Attributes: map[string]string{"api_key": "sk-test"}}
+	auth := &cornhubauth.Auth{Provider: "codex", Attributes: map[string]string{"api_key": "sk-test"}}
 	ctx := contextWithGinHeaders(map[string]string{"User-Agent": "api-key-client/1.0", "Originator": "explicit-origin"})
 
 	headers := applyCodexWebsocketHeaders(ctx, http.Header{}, auth, "sk-test", nil)
@@ -345,7 +391,7 @@ func TestApplyCodexWebsocketHeadersPreservesExplicitAPIKeyUserAgent(t *testing.T
 }
 
 func TestApplyCodexPromptCacheHeadersSetsLowercaseSessionAndLegacyConversation(t *testing.T) {
-	req := cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"prompt_cache_key":"cache-1"}`)}
+	req := cornhubexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"prompt_cache_key":"cache-1"}`)}
 
 	_, headers := applyCodexPromptCacheHeaders("openai-response", req, []byte(`{"model":"gpt-5-codex"}`))
 
@@ -361,7 +407,7 @@ func TestApplyCodexPromptCacheHeadersSetsLowercaseSessionAndLegacyConversation(t
 }
 
 func TestApplyCodexWebsocketHeadersUsesCanonicalAccountHeader(t *testing.T) {
-	auth := &cliproxyauth.Auth{Provider: "codex", Metadata: map[string]any{"account_id": "acct-1"}}
+	auth := &cornhubauth.Auth{Provider: "codex", Metadata: map[string]any{"account_id": "acct-1"}}
 
 	headers := applyCodexWebsocketHeaders(context.Background(), http.Header{}, auth, "", nil)
 
@@ -463,7 +509,7 @@ func TestApplyCodexHeadersUsesConfigUserAgentForOAuth(t *testing.T) {
 			BetaFeatures: "config-beta",
 		},
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -486,7 +532,7 @@ func TestApplyCodexHeadersPassesThroughClientIdentityHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest() error = %v", err)
 	}
-	auth := &cliproxyauth.Auth{
+	auth := &cornhubauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"email": "user@example.com"},
 	}
@@ -549,7 +595,7 @@ func TestNewProxyAwareWebsocketDialerDirectDisablesProxy(t *testing.T) {
 
 	dialer := newProxyAwareWebsocketDialer(
 		&config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example.com:8080"}},
-		&cliproxyauth.Auth{ProxyURL: "direct"},
+		&cornhubauth.Auth{ProxyURL: "direct"},
 	)
 
 	if dialer.Proxy != nil {

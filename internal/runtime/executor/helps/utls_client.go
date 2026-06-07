@@ -1,16 +1,18 @@
 package helps
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	tls "github.com/refraction-networking/utls"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/proxy"
@@ -152,14 +154,8 @@ func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 // NewUtlsHTTPClient creates an HTTP client using utls Chrome TLS fingerprint.
 // Use this for Claude API requests to match real Claude Code's TLS behavior.
 // Falls back to standard transport for non-HTTPS requests.
-func NewUtlsHTTPClient(cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
-	var proxyURL string
-	if auth != nil {
-		proxyURL = strings.TrimSpace(auth.ProxyURL)
-	}
-	if proxyURL == "" && cfg != nil {
-		proxyURL = strings.TrimSpace(cfg.ProxyURL)
-	}
+func NewUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *cornhubauth.Auth, timeout time.Duration) *http.Client {
+	proxyURL, _ := selectedProxySetting(cfg, auth)
 
 	utlsRT := newUtlsRoundTripper(proxyURL)
 
@@ -173,13 +169,17 @@ func NewUtlsHTTPClient(cfg *config.Config, auth *cliproxyauth.Auth, timeout time
 		if transport := buildProxyTransport(proxyURL); transport != nil {
 			standardTransport = transport
 		}
+	} else if ctx != nil {
+		if rt, ok := ctx.Value("cornhub.roundtripper").(http.RoundTripper); ok && rt != nil {
+			standardTransport = rt
+		}
 	}
 
 	client := &http.Client{
-		Transport: &fallbackRoundTripper{
+		Transport: wrapProviderEgressTransport(&fallbackRoundTripper{
 			utls:     utlsRT,
 			fallback: standardTransport,
-		},
+		}, cfg, auth, egress.TargetKindProviderCall),
 	}
 	if timeout > 0 {
 		client.Timeout = timeout

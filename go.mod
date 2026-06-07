@@ -1,4 +1,4 @@
-module github.com/router-for-me/CLIProxyAPI/v7
+module github.com/H1d3rOne/CornHub/v7
 
 go 1.26.0
 

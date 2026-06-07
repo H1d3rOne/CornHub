@@ -39,6 +39,7 @@ func SetEnabled(value bool) {
 	enabled.Store(value)
 	if !value {
 		global.clear()
+		resetUsageStats()
 	}
 }
 

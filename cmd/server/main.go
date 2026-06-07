@@ -1,4 +1,4 @@
-// Package main provides the entry point for the CLI Proxy API server.
+// Package main provides the entry point for the CornHub server.
 // This server acts as a proxy that provides OpenAI/Gemini/Claude compatible API interfaces
 // for CLI models, allowing CLI models to be used with tools and libraries designed for standard AI APIs.
 package main
@@ -10,27 +10,29 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	configaccess "github.com/H1d3rOne/CornHub/v7/internal/access/config_access"
+	"github.com/H1d3rOne/CornHub/v7/internal/buildinfo"
+	"github.com/H1d3rOne/CornHub/v7/internal/cmd"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/home"
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/managementasset"
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
+	"github.com/H1d3rOne/CornHub/v7/internal/redisqueue"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	"github.com/H1d3rOne/CornHub/v7/internal/store"
+	_ "github.com/H1d3rOne/CornHub/v7/internal/translator"
+	"github.com/H1d3rOne/CornHub/v7/internal/tui"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	"github.com/joho/godotenv"
-	configaccess "github.com/router-for-me/CLIProxyAPI/v7/internal/access/config_access"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/buildinfo"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/cmd"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/home"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/managementasset"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/redisqueue"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/store"
-	_ "github.com/router-for-me/CLIProxyAPI/v7/internal/translator"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/tui"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -52,7 +54,7 @@ func init() {
 // main is the entry point of the application.
 // It parses command-line flags, loads configuration, and starts the proxy service.
 func main() {
-	fmt.Printf("CLIProxyAPI Version: %s, Commit: %s, BuiltAt: %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
+	fmt.Printf("CornHub Version: %s, Commit: %s, BuiltAt: %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
 
 	var configPath string
 	var password string
@@ -459,7 +461,7 @@ func main() {
 		return
 	}
 
-	log.Infof("CLIProxyAPI Version: %s, Commit: %s, BuiltAt: %s", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
+	log.Infof("CornHub Version: %s, Commit: %s, BuiltAt: %s", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
 
 	// Set the log level based on the configuration.
 	util.SetLogLevel(cfg)
@@ -475,18 +477,13 @@ func main() {
 		return
 	}
 	if localModel && (!tuiMode || standalone) {
-		log.Info("Local model mode: using embedded model catalog, remote model updates disabled")
+		log.Info("Local model mode: using embedded model catalog")
 	}
 	if tuiMode {
 		if standalone {
 			// Standalone mode: start an embedded local server and connect TUI client to it.
 			managementasset.StartAutoUpdater(context.Background(), configFilePath)
-			misc.StartAntigravityVersionUpdater(context.Background())
-			if !localModel && !cfg.Home.Enabled {
-				registry.StartModelsUpdater(context.Background())
-			} else if cfg.Home.Enabled {
-				log.Info("Home mode: remote model updates disabled")
-			}
+			misc.StartAntigravityVersionUpdater(context.Background(), newAntigravityVersionHTTPClient(cfg))
 			hook := tui.NewLogHook(2000)
 			hook.SetFormatter(&logging.LogFormatter{})
 			log.AddHook(hook)
@@ -558,12 +555,29 @@ func main() {
 		}
 	} else {
 		managementasset.StartAutoUpdater(context.Background(), configFilePath)
-		misc.StartAntigravityVersionUpdater(context.Background())
-		if !localModel && !cfg.Home.Enabled {
-			registry.StartModelsUpdater(context.Background())
-		} else if cfg.Home.Enabled {
-			log.Info("Home mode: remote model updates disabled")
-		}
+		misc.StartAntigravityVersionUpdater(context.Background(), newAntigravityVersionHTTPClient(cfg))
 		cmd.StartService(cfg, configFilePath, password)
 	}
+}
+
+func newAntigravityVersionHTTPClient(cfg *config.Config) *http.Client {
+	client := &http.Client{Timeout: 10 * time.Second}
+	if cfg != nil {
+		transport, _, errBuild := proxyutil.BuildHTTPTransport(cfg.ProxyURL)
+		if errBuild != nil {
+			log.WithError(errBuild).Debug("antigravity version proxy transport build failed")
+		}
+		if transport != nil {
+			client.Transport = transport
+		}
+	}
+	client.Transport = egress.WrapRoundTripper(client.Transport, antigravityVersionEgressOptions(cfg))
+	return client
+}
+
+func antigravityVersionEgressOptions(cfg *config.Config) egress.EvalOptions {
+	opts := egress.ProviderEvalOptions(cfg, nil, egress.TargetKindProviderCall)
+	opts.ProviderID = "antigravity_version"
+	opts.AllowedHosts = append(opts.AllowedHosts, "antigravity-auto-updater-974169037036.us-central1.run.app")
+	return opts
 }

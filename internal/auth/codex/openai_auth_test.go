@@ -8,7 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -49,9 +50,16 @@ func TestNewCodexAuthWithProxyURL_OverrideDirectDisablesProxy(t *testing.T) {
 	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: "http://proxy.example.com:8080"}}
 	auth := NewCodexAuthWithProxyURL(cfg, "direct")
 
-	transport, ok := auth.httpClient.Transport.(*http.Transport)
+	wrapped, ok := auth.httpClient.Transport.(*egress.RoundTripper)
+	if !ok || wrapped == nil {
+		t.Fatalf("expected egress.RoundTripper, got %T", auth.httpClient.Transport)
+	}
+	if wrapped.Options.ProviderID != "codex_auth" {
+		t.Fatalf("provider id = %q, want codex_auth", wrapped.Options.ProviderID)
+	}
+	transport, ok := wrapped.Base.(*http.Transport)
 	if !ok || transport == nil {
-		t.Fatalf("expected http.Transport, got %T", auth.httpClient.Transport)
+		t.Fatalf("expected http.Transport base, got %T", wrapped.Base)
 	}
 	if transport.Proxy != nil {
 		t.Fatal("expected direct transport to disable proxy function")
@@ -62,9 +70,13 @@ func TestNewCodexAuthWithProxyURL_OverrideProxyTakesPrecedence(t *testing.T) {
 	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: "http://global.example.com:8080"}}
 	auth := NewCodexAuthWithProxyURL(cfg, "http://override.example.com:8081")
 
-	transport, ok := auth.httpClient.Transport.(*http.Transport)
+	wrapped, ok := auth.httpClient.Transport.(*egress.RoundTripper)
+	if !ok || wrapped == nil {
+		t.Fatalf("expected egress.RoundTripper, got %T", auth.httpClient.Transport)
+	}
+	transport, ok := wrapped.Base.(*http.Transport)
 	if !ok || transport == nil {
-		t.Fatalf("expected http.Transport, got %T", auth.httpClient.Transport)
+		t.Fatalf("expected http.Transport base, got %T", wrapped.Base)
 	}
 	req, errReq := http.NewRequest(http.MethodGet, "https://example.com", nil)
 	if errReq != nil {

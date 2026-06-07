@@ -1,5 +1,5 @@
 // Package main demonstrates how to create a custom AI provider executor
-// and integrate it with the CLI Proxy API server. This example shows how to:
+// and integrate it with the CornHub server. This example shows how to:
 // - Create a custom executor that implements the Executor interface
 // - Register custom translators for request/response transformation
 // - Integrate the custom provider with the SDK server
@@ -23,14 +23,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/sdk/api"
+	"github.com/H1d3rOne/CornHub/v7/sdk/config"
+	"github.com/H1d3rOne/CornHub/v7/sdk/cornhub"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	clipexec "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/executor"
+	"github.com/H1d3rOne/CornHub/v7/sdk/logging"
+	sdktr "github.com/H1d3rOne/CornHub/v7/sdk/translator"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	clipexec "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/logging"
-	sdktr "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
 
 const (
@@ -180,19 +180,19 @@ func main() {
 	core := coreauth.NewManager(nil, nil, nil)
 	core.RegisterExecutor(MyExecutor{})
 
-	hooks := cliproxy.Hooks{
-		OnAfterStart: func(s *cliproxy.Service) {
+	hooks := cornhub.Hooks{
+		OnAfterStart: func(s *cornhub.Service) {
 			// Register demo models for the custom provider so they appear in /v1/models.
-			models := []*cliproxy.ModelInfo{{ID: "myprov-pro-1", Object: "model", Type: providerKey, DisplayName: "MyProv Pro 1"}}
+			models := []*cornhub.ModelInfo{{ID: "myprov-pro-1", Object: "model", Type: providerKey, DisplayName: "MyProv Pro 1"}}
 			for _, a := range core.List() {
 				if strings.EqualFold(a.Provider, providerKey) {
-					cliproxy.GlobalModelRegistry().RegisterClient(a.ID, providerKey, models)
+					cornhub.GlobalModelRegistry().RegisterClient(a.ID, providerKey, models)
 				}
 			}
 		},
 	}
 
-	svc, err := cliproxy.NewBuilder().
+	svc, err := cornhub.NewBuilder().
 		WithConfig(cfg).
 		WithConfigPath("config.yaml").
 		WithCoreAuthManager(core).

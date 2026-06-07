@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
 func sumRecentRequestBuckets(buckets []coreauth.RecentRequestBucket) (int64, int64) {
@@ -24,7 +24,6 @@ func sumRecentRequestBuckets(buckets []coreauth.RecentRequestBucket) (int64, int
 
 func TestGetAPIKeyUsage_GroupsByProviderAndAPIKey(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "")
-	gin.SetMode(gin.TestMode)
 
 	manager := coreauth.NewManager(nil, nil, nil)
 	if _, err := manager.Register(context.Background(), &coreauth.Auth{
@@ -69,9 +68,16 @@ func TestGetAPIKeyUsage_GroupsByProviderAndAPIKey(t *testing.T) {
 		t.Fatalf("decode payload: %v", err)
 	}
 
-	codexEntry := payload["codex"]["https://codex.example.com|codex-key"]
+	if _, ok := payload["codex"]["https://codex.example.com|codex-key"]; ok {
+		t.Fatalf("payload leaked raw codex api key: %s", rec.Body.String())
+	}
+	codexFingerprint := secretFingerprint("codex-key")
+	codexEntry := payload["codex"]["https://codex.example.com|"+codexFingerprint]
 	if codexEntry.Success != 1 || codexEntry.Failed != 1 {
 		t.Fatalf("codex totals = %d/%d, want 1/1", codexEntry.Success, codexEntry.Failed)
+	}
+	if codexEntry.KeyFingerprint != codexFingerprint {
+		t.Fatalf("codex key fingerprint = %q, want %q", codexEntry.KeyFingerprint, codexFingerprint)
 	}
 	if len(codexEntry.RecentRequests) != 20 {
 		t.Fatalf("codex buckets len = %d, want 20", len(codexEntry.RecentRequests))
@@ -81,9 +87,13 @@ func TestGetAPIKeyUsage_GroupsByProviderAndAPIKey(t *testing.T) {
 		t.Fatalf("codex totals = %d/%d, want 1/1", codexSuccess, codexFailed)
 	}
 
-	claudeEntry := payload["claude"]["https://claude.example.com|claude-key"]
+	claudeFingerprint := secretFingerprint("claude-key")
+	claudeEntry := payload["claude"]["https://claude.example.com|"+claudeFingerprint]
 	if claudeEntry.Success != 1 || claudeEntry.Failed != 0 {
 		t.Fatalf("claude totals = %d/%d, want 1/0", claudeEntry.Success, claudeEntry.Failed)
+	}
+	if claudeEntry.KeyFingerprint != claudeFingerprint {
+		t.Fatalf("claude key fingerprint = %q, want %q", claudeEntry.KeyFingerprint, claudeFingerprint)
 	}
 	if len(claudeEntry.RecentRequests) != 20 {
 		t.Fatalf("claude buckets len = %d, want 20", len(claudeEntry.RecentRequests))

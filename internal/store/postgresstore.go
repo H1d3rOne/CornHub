@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/misc"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
 )
 
 const (

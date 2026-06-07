@@ -1,4 +1,4 @@
-// Package misc provides miscellaneous utility functions for the CLI Proxy API server.
+// Package misc provides miscellaneous utility functions for the CornHub server.
 package misc
 
 import (
@@ -37,13 +37,13 @@ var (
 
 // StartAntigravityVersionUpdater starts a background goroutine that periodically refreshes the cached antigravity version.
 // This is intentionally decoupled from request execution to avoid blocking executors on version lookups.
-func StartAntigravityVersionUpdater(ctx context.Context) {
+func StartAntigravityVersionUpdater(ctx context.Context, client *http.Client) {
 	antigravityUpdaterOnce.Do(func() {
-		go runAntigravityVersionUpdater(ctx)
+		go runAntigravityVersionUpdater(ctx, client)
 	})
 }
 
-func runAntigravityVersionUpdater(ctx context.Context) {
+func runAntigravityVersionUpdater(ctx context.Context, client *http.Client) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -53,20 +53,20 @@ func runAntigravityVersionUpdater(ctx context.Context) {
 
 	log.Infof("periodic antigravity version refresh started (interval=%s)", antigravityVersionCacheTTL/2)
 
-	refreshAntigravityVersion(ctx)
+	refreshAntigravityVersion(ctx, client)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			refreshAntigravityVersion(ctx)
+			refreshAntigravityVersion(ctx, client)
 		}
 	}
 }
 
-func refreshAntigravityVersion(ctx context.Context) {
-	version, errFetch := fetchAntigravityLatestVersion(ctx)
+func refreshAntigravityVersion(ctx context.Context, client *http.Client) {
+	version, errFetch := fetchAntigravityLatestVersion(ctx, client)
 
 	antigravityVersionMu.Lock()
 	defer antigravityVersionMu.Unlock()
@@ -169,12 +169,14 @@ func AntigravityVersionFromUserAgent(userAgent string) string {
 	return rest
 }
 
-func fetchAntigravityLatestVersion(ctx context.Context) (string, error) {
+func fetchAntigravityLatestVersion(ctx context.Context, client *http.Client) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	client := &http.Client{Timeout: antigravityFetchTimeout}
+	if client == nil {
+		return "", errors.New("antigravity releases HTTP client is not configured")
+	}
 
 	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodGet, antigravityReleasesURL, nil)
 	if errReq != nil {

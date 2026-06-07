@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
-	_ "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator/builtin"
+	"github.com/H1d3rOne/CornHub/v7/sdk/translator"
+	_ "github.com/H1d3rOne/CornHub/v7/sdk/translator/builtin"
 )
 
 func main() {

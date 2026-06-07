@@ -4,33 +4,39 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
+	"github.com/H1d3rOne/CornHub/v7/internal/watcher/synthesizer"
 )
 
 type geminiKeyWithAuthIndex struct {
 	config.GeminiKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type claudeKeyWithAuthIndex struct {
 	config.ClaudeKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type codexKeyWithAuthIndex struct {
 	config.CodexKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type vertexCompatKeyWithAuthIndex struct {
 	config.VertexCompatKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type openAICompatibilityAPIKeyWithAuthIndex struct {
 	config.OpenAICompatibilityAPIKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type openAICompatibilityWithAuthIndex struct {
@@ -47,23 +53,25 @@ type openAICompatibilityWithAuthIndex struct {
 
 type providerAPIKeyWithAuthIndex struct {
 	config.ProviderAPIKey
-	AuthIndex string `json:"auth-index,omitempty"`
+	APIKeyFingerprint string `json:"api-key-fingerprint,omitempty"`
+	AuthIndex         string `json:"auth-index,omitempty"`
 }
 
 type providerWithAuthIndex struct {
-	Name           string                        `json:"name"`
-	Type           string                        `json:"type,omitempty"`
-	BaseURL        string                        `json:"base-url"`
-	APIKey         string                        `json:"api-key,omitempty"`
-	APIKeyEntries  []providerAPIKeyWithAuthIndex `json:"api-key-entries,omitempty"`
-	Priority       int                           `json:"priority,omitempty"`
-	Disabled       bool                          `json:"disabled,omitempty"`
-	Prefix         string                        `json:"prefix,omitempty"`
-	ProxyURL       string                        `json:"proxy-url,omitempty"`
-	Headers        map[string]string             `json:"headers,omitempty"`
-	DisableCooling bool                          `json:"disable-cooling,omitempty"`
-	Models         []config.ProviderModel        `json:"models,omitempty"`
-	AuthIndex      string                        `json:"auth-index,omitempty"`
+	Name              string                        `json:"name"`
+	Type              string                        `json:"type,omitempty"`
+	BaseURL           string                        `json:"base-url"`
+	APIKey            string                        `json:"api-key,omitempty"`
+	APIKeyFingerprint string                        `json:"api-key-fingerprint,omitempty"`
+	APIKeyEntries     []providerAPIKeyWithAuthIndex `json:"api-key-entries,omitempty"`
+	Priority          int                           `json:"priority,omitempty"`
+	Disabled          bool                          `json:"disabled,omitempty"`
+	Prefix            string                        `json:"prefix,omitempty"`
+	ProxyURL          string                        `json:"proxy-url,omitempty"`
+	Headers           map[string]string             `json:"headers,omitempty"`
+	DisableCooling    bool                          `json:"disable-cooling,omitempty"`
+	Models            []config.ProviderModel        `json:"models,omitempty"`
+	AuthIndex         string                        `json:"auth-index,omitempty"`
 }
 
 func (h *Handler) liveAuthIndexByID() map[string]string {
@@ -114,14 +122,20 @@ func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 	out := make([]geminiKeyWithAuthIndex, len(h.cfg.GeminiKey))
 	for i := range h.cfg.GeminiKey {
 		entry := h.cfg.GeminiKey[i]
+		rawAPIKey := entry.APIKey
 		authIndex := ""
 		if key := strings.TrimSpace(entry.APIKey); key != "" {
 			id, _ := idGen.Next("gemini:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
+		entry.APIKey = redactedSecret(entry.APIKey)
+		entry.BaseURL = redact.URLQuery(entry.BaseURL)
+		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
+		entry.Headers = redact.HeaderMap(entry.Headers)
 		out[i] = geminiKeyWithAuthIndex{
-			GeminiKey: entry,
-			AuthIndex: authIndex,
+			GeminiKey:         entry,
+			APIKeyFingerprint: secretFingerprint(rawAPIKey),
+			AuthIndex:         authIndex,
 		}
 	}
 	return out
@@ -143,14 +157,20 @@ func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
 	out := make([]claudeKeyWithAuthIndex, len(h.cfg.ClaudeKey))
 	for i := range h.cfg.ClaudeKey {
 		entry := h.cfg.ClaudeKey[i]
+		rawAPIKey := entry.APIKey
 		authIndex := ""
 		if key := strings.TrimSpace(entry.APIKey); key != "" {
 			id, _ := idGen.Next("claude:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
+		entry.APIKey = redactedSecret(entry.APIKey)
+		entry.BaseURL = redact.URLQuery(entry.BaseURL)
+		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
+		entry.Headers = redact.HeaderMap(entry.Headers)
 		out[i] = claudeKeyWithAuthIndex{
-			ClaudeKey: entry,
-			AuthIndex: authIndex,
+			ClaudeKey:         entry,
+			APIKeyFingerprint: secretFingerprint(rawAPIKey),
+			AuthIndex:         authIndex,
 		}
 	}
 	return out
@@ -172,14 +192,20 @@ func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
 	out := make([]codexKeyWithAuthIndex, len(h.cfg.CodexKey))
 	for i := range h.cfg.CodexKey {
 		entry := h.cfg.CodexKey[i]
+		rawAPIKey := entry.APIKey
 		authIndex := ""
 		if key := strings.TrimSpace(entry.APIKey); key != "" {
 			id, _ := idGen.Next("codex:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
+		entry.APIKey = redactedSecret(entry.APIKey)
+		entry.BaseURL = redact.URLQuery(entry.BaseURL)
+		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
+		entry.Headers = redact.HeaderMap(entry.Headers)
 		out[i] = codexKeyWithAuthIndex{
-			CodexKey:  entry,
-			AuthIndex: authIndex,
+			CodexKey:          entry,
+			APIKeyFingerprint: secretFingerprint(rawAPIKey),
+			AuthIndex:         authIndex,
 		}
 	}
 	return out
@@ -201,11 +227,17 @@ func (h *Handler) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex
 	out := make([]vertexCompatKeyWithAuthIndex, len(h.cfg.VertexCompatAPIKey))
 	for i := range h.cfg.VertexCompatAPIKey {
 		entry := h.cfg.VertexCompatAPIKey[i]
+		rawAPIKey := entry.APIKey
 		id, _ := idGen.Next("vertex:apikey", entry.APIKey, entry.BaseURL, entry.ProxyURL)
 		authIndex := liveIndexByID[id]
+		entry.APIKey = redactedSecret(entry.APIKey)
+		entry.BaseURL = redact.URLQuery(entry.BaseURL)
+		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
+		entry.Headers = redact.HeaderMap(entry.Headers)
 		out[i] = vertexCompatKeyWithAuthIndex{
-			VertexCompatKey: entry,
-			AuthIndex:       authIndex,
+			VertexCompatKey:   entry,
+			APIKeyFingerprint: secretFingerprint(rawAPIKey),
+			AuthIndex:         authIndex,
 		}
 	}
 	return out
@@ -239,9 +271,9 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			Priority:  entry.Priority,
 			Disabled:  entry.Disabled,
 			Prefix:    entry.Prefix,
-			BaseURL:   entry.BaseURL,
+			BaseURL:   redact.URLQuery(entry.BaseURL),
 			Models:    entry.Models,
-			Headers:   entry.Headers,
+			Headers:   redact.HeaderMap(entry.Headers),
 			AuthIndex: "",
 		}
 		if len(entry.APIKeyEntries) == 0 {
@@ -252,8 +284,12 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 			for j := range entry.APIKeyEntries {
 				apiKeyEntry := entry.APIKeyEntries[j]
 				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
+				rawAPIKey := apiKeyEntry.APIKey
+				apiKeyEntry.APIKey = redactedSecret(apiKeyEntry.APIKey)
+				apiKeyEntry.ProxyURL = redact.URLQuery(apiKeyEntry.ProxyURL)
 				response.APIKeyEntries[j] = openAICompatibilityAPIKeyWithAuthIndex{
 					OpenAICompatibilityAPIKey: apiKeyEntry,
+					APIKeyFingerprint:         secretFingerprint(rawAPIKey),
 					AuthIndex:                 liveIndexByID[id],
 				}
 			}
@@ -287,18 +323,19 @@ func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
 		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
 
 		response := providerWithAuthIndex{
-			Name:           entry.Name,
-			Type:           entry.Type,
-			BaseURL:        entry.BaseURL,
-			APIKey:         entry.APIKey,
-			Priority:       entry.Priority,
-			Disabled:       entry.Disabled,
-			Prefix:         entry.Prefix,
-			ProxyURL:       entry.ProxyURL,
-			Headers:        entry.Headers,
-			DisableCooling: entry.DisableCooling,
-			Models:         entry.Models,
-			AuthIndex:      "",
+			Name:              entry.Name,
+			Type:              entry.Type,
+			BaseURL:           redact.URLQuery(entry.BaseURL),
+			APIKey:            redactedSecret(entry.APIKey),
+			APIKeyFingerprint: secretFingerprint(entry.APIKey),
+			Priority:          entry.Priority,
+			Disabled:          entry.Disabled,
+			Prefix:            entry.Prefix,
+			ProxyURL:          redact.URLQuery(entry.ProxyURL),
+			Headers:           redact.HeaderMap(entry.Headers),
+			DisableCooling:    entry.DisableCooling,
+			Models:            entry.Models,
+			AuthIndex:         "",
 		}
 		if len(entry.APIKeyEntries) == 0 {
 			id, _ := idGen.Next(idKind, entry.BaseURL)
@@ -308,9 +345,13 @@ func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
 			for j := range entry.APIKeyEntries {
 				apiKeyEntry := entry.APIKeyEntries[j]
 				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
+				rawAPIKey := apiKeyEntry.APIKey
+				apiKeyEntry.APIKey = redactedSecret(apiKeyEntry.APIKey)
+				apiKeyEntry.ProxyURL = redact.URLQuery(apiKeyEntry.ProxyURL)
 				response.APIKeyEntries[j] = providerAPIKeyWithAuthIndex{
-					ProviderAPIKey: apiKeyEntry,
-					AuthIndex:      liveIndexByID[id],
+					ProviderAPIKey:    apiKeyEntry,
+					APIKeyFingerprint: secretFingerprint(rawAPIKey),
+					AuthIndex:         liveIndexByID[id],
 				}
 			}
 		}

@@ -9,10 +9,11 @@ import (
 	"sync"
 	"time"
 
+	internallogging "github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
+	cornhubauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
+	"github.com/H1d3rOne/CornHub/v7/sdk/cornhub/usage"
 	"github.com/gin-gonic/gin"
-	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -31,12 +32,17 @@ type UsageReporter struct {
 	once        sync.Once
 }
 
-func NewUsageReporter(ctx context.Context, provider, model string, auth *cliproxyauth.Auth) *UsageReporter {
+func NewUsageReporter(ctx context.Context, provider, model string, auth *cornhubauth.Auth) *UsageReporter {
 	apiKey := APIKeyFromContext(ctx)
 	alias := usage.RequestedModelAliasFromContext(ctx)
 	if alias == "" {
 		alias = model
 	}
+	provider = strings.TrimSpace(provider)
+	if provider != "" {
+		SetTrafficProvider(ctx, provider)
+	}
+	SetTrafficProvenanceBinding(ctx, provider, model, auth)
 	reporter := &UsageReporter{
 		provider:    provider,
 		model:       model,
@@ -203,6 +209,48 @@ func (r *UsageReporter) latency() time.Duration {
 	return latency
 }
 
+func SetTrafficProvider(ctx context.Context, provider string) {
+	if ctx == nil {
+		return
+	}
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return
+	}
+	ginCtx, ok := ctx.Value("gin").(*gin.Context)
+	if !ok || ginCtx == nil {
+		return
+	}
+	ginCtx.Set("trafficProvider", provider)
+	current := provenance.Binding{}
+	if value, exists := ginCtx.Get(provenance.BindingGinKey); exists {
+		current = provenance.BindingFromValue(value)
+	}
+	ginCtx.Set(provenance.BindingGinKey, provenance.MergeBinding(current, provenance.Binding{Provider: provider}))
+}
+
+func SetTrafficProvenanceBinding(ctx context.Context, provider, resolvedModel string, auth *cornhubauth.Auth) {
+	if ctx == nil {
+		return
+	}
+	ginCtx, ok := ctx.Value("gin").(*gin.Context)
+	if !ok || ginCtx == nil {
+		return
+	}
+	update := provenance.Binding{
+		Provider:      provider,
+		ResolvedModel: resolvedModel,
+	}
+	if auth != nil {
+		update.SelectedAuthHash = provenance.AuthBindingHash(auth.ID)
+	}
+	current := provenance.Binding{}
+	if value, exists := ginCtx.Get(provenance.BindingGinKey); exists {
+		current = provenance.BindingFromValue(value)
+	}
+	ginCtx.Set(provenance.BindingGinKey, provenance.MergeBinding(current, update))
+}
+
 func APIKeyFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -224,7 +272,7 @@ func APIKeyFromContext(ctx context.Context) string {
 	return ""
 }
 
-func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
+func resolveUsageSource(auth *cornhubauth.Auth, ctxAPIKey string) string {
 	if auth != nil {
 		provider := strings.TrimSpace(auth.Provider)
 		if strings.EqualFold(provider, "gemini-cli") {
@@ -268,7 +316,7 @@ func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
 	return ""
 }
 
-func resolveUsageAuthType(auth *cliproxyauth.Auth) string {
+func resolveUsageAuthType(auth *cornhubauth.Auth) string {
 	if auth == nil {
 		return ""
 	}

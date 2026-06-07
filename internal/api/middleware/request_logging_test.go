@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 )
 
 func TestShouldSkipMethodForRequestLogging(t *testing.T) {
