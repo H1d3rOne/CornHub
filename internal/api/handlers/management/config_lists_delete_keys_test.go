@@ -93,7 +93,7 @@ func TestPutConfigUpdatesProxyPoolAndPersistsYAML(t *testing.T) {
 		configFilePath: configPath,
 	}
 
-	body := []byte(`{"proxy-pool":[{"name":"local","url":"127.0.0.1:7890","description":"local proxy"}]}`)
+	body := []byte(`{"proxy-pool":[{"name":"local","url":"127.0.0.1:7890","enabled":false,"description":"local proxy"}]}`)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/config", bytes.NewReader(body))
@@ -107,18 +107,71 @@ func TestPutConfigUpdatesProxyPoolAndPersistsYAML(t *testing.T) {
 		t.Fatalf("proxy pool length = %d, want 1", len(h.cfg.ProxyPool))
 	}
 	entry := h.cfg.ProxyPool[0]
-	if entry.Name != "local" || entry.URL != "http://127.0.0.1:7890" || entry.Description != "local proxy" {
+	if entry.Name != "local" || entry.URL != "http://127.0.0.1:7890" || entry.IsEnabled() || entry.Description != "local proxy" {
 		t.Fatalf("proxy pool entry not normalized/applied: %+v", entry)
+	}
+	if resolved, ok := h.cfg.ResolveProxyURL("pool:local"); ok || resolved != "pool:local" {
+		t.Fatalf("disabled proxy pool entry resolved unexpectedly: resolved=%q ok=%v", resolved, ok)
 	}
 	data, errRead := os.ReadFile(configPath)
 	if errRead != nil {
 		t.Fatalf("read config: %v", errRead)
 	}
 	yamlOut := string(data)
-	for _, want := range []string{"proxy-pool:", "name: local", "url: http://127.0.0.1:7890", "description: local proxy"} {
+	for _, want := range []string{"proxy-pool:", "name: local", "url: http://127.0.0.1:7890", "enabled: false", "description: local proxy"} {
 		if !strings.Contains(yamlOut, want) {
 			t.Fatalf("persisted yaml missing %q:\n%s", want, yamlOut)
 		}
+	}
+}
+
+func TestProxyPoolResolveSkipsDisabledEntries(t *testing.T) {
+	enabled := true
+	disabled := false
+	cfg := &config.Config{ProxyPool: []config.ProxyPoolEntry{
+		{Name: "on", URL: "http://127.0.0.1:7890", Enabled: &enabled},
+		{Name: "off", URL: "http://127.0.0.1:7891", Enabled: &disabled},
+	}}
+	cfg.SanitizeProxyPool()
+	if resolved, ok := cfg.ResolveProxyURL("pool:on"); !ok || resolved != "http://127.0.0.1:7890" {
+		t.Fatalf("enabled proxy did not resolve: resolved=%q ok=%v", resolved, ok)
+	}
+	if resolved, ok := cfg.ResolveProxyURL("pool:off"); ok || resolved != "pool:off" {
+		t.Fatalf("disabled proxy resolved unexpectedly: resolved=%q ok=%v", resolved, ok)
+	}
+}
+
+func TestProxyPoolTestEndpointUsesConfiguredProxy(t *testing.T) {
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		if r.URL.Scheme != "http" || r.URL.Host != "example.test" {
+			t.Fatalf("proxy received URL = %s, want http://example.test/...", r.URL.String())
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxyServer.Close()
+
+	h := &Handler{cfg: &config.Config{ProxyPool: []config.ProxyPoolEntry{{Name: "local", URL: proxyServer.URL}}}}
+	router := gin.New()
+	router.POST("/proxy-pool/test", h.TestProxyPool)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/proxy-pool/test", strings.NewReader(`{"name":"local","test_url":"http://example.test/ping"}`)))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		OK         bool   `json:"ok"`
+		StatusCode int    `json:"status_code"`
+		Proxy      string `json:"proxy"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if !body.OK || body.StatusCode != http.StatusNoContent || body.Proxy == "" {
+		t.Fatalf("unexpected proxy test response: %s", rec.Body.String())
 	}
 }
 

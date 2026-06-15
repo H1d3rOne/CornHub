@@ -264,6 +264,7 @@ func trafficRuntimeConfigFromConfig(cfg *config.Config) traffic.Config {
 		MaxEntries:    cfg.Traffic.MaxEntries,
 		PersistToDisk: cfg.Traffic.PersistToDisk,
 		Rules:         cfg.Traffic.Rules,
+		LiveIntercept: cfg.Traffic.LiveIntercept,
 		SecurityMode:  cfg.Security.Mode,
 		RelayVerification: traffic.RelayVerificationConfig{
 			Required:            cfg.Security.Relay.Required,

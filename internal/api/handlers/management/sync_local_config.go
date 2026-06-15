@@ -2,6 +2,8 @@ package management
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,39 @@ type syncLocalConfigRequest struct {
 	APIKey  string `json:"api_key"`
 	Model   string `json:"model,omitempty"`
 	Name    string `json:"name,omitempty"`
+}
+
+type localConfigPathStatus struct {
+	Path     string `json:"path"`
+	Exists   bool   `json:"exists"`
+	Required bool   `json:"required"`
+}
+
+type localConfigStatus struct {
+	Target string                  `json:"target"`
+	Exists bool                    `json:"exists"`
+	Path   string                  `json:"path"`
+	Paths  []localConfigPathStatus `json:"paths"`
+}
+
+var (
+	errUnsupportedLocalConfigTarget = errors.New("target must be 'claude-code' or 'codex'")
+	errLocalConfigMissing           = errors.New("local config file not found")
+)
+
+// GetLocalConfigStatus checks whether a supported local client config file exists.
+func (h *Handler) GetLocalConfigStatus(c *gin.Context) {
+	status, err := getLocalConfigStatus(strings.TrimSpace(c.Query("target")))
+	if err != nil {
+		if errors.Is(err, errUnsupportedLocalConfigTarget) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, status)
 }
 
 // SyncLocalConfig writes provider configuration to Claude Code or Codex local config files.
@@ -40,12 +75,20 @@ func (h *Handler) SyncLocalConfig(c *gin.Context) {
 	switch req.Target {
 	case "claude-code":
 		if err := syncToClaudeCode(req); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			status := http.StatusInternalServerError
+			if errors.Is(err, errLocalConfigMissing) {
+				status = http.StatusNotFound
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
 			return
 		}
 	case "codex":
 		if err := syncToCodex(req); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			status := http.StatusInternalServerError
+			if errors.Is(err, errLocalConfigMissing) {
+				status = http.StatusNotFound
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
 			return
 		}
 	default:
@@ -56,12 +99,70 @@ func (h *Handler) SyncLocalConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "target": req.Target})
 }
 
-func syncToClaudeCode(req syncLocalConfigRequest) error {
+func localConfigPath(target string) (string, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	switch target {
+	case "claude-code":
+		return filepath.Join(home, ".claude", "settings.json"), nil
+	case "codex":
+		return filepath.Join(home, ".codex", "config.toml"), nil
+	default:
+		return "", errUnsupportedLocalConfigTarget
+	}
+}
+
+func fileExists(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return !info.IsDir(), nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+func getLocalConfigStatus(target string) (localConfigStatus, error) {
+	path, err := localConfigPath(target)
+	if err != nil {
+		return localConfigStatus{}, err
+	}
+
+	exists, err := fileExists(path)
+	if err != nil {
+		return localConfigStatus{}, fmt.Errorf("check local config file: %w", err)
+	}
+
+	return localConfigStatus{
+		Target: target,
+		Exists: exists,
+		Path:   path,
+		Paths: []localConfigPathStatus{
+			{Path: path, Exists: exists, Required: true},
+		},
+	}, nil
+}
+
+func requireLocalConfigFile(target string) (string, error) {
+	status, err := getLocalConfigStatus(target)
+	if err != nil {
+		return "", err
+	}
+	if !status.Exists {
+		return "", fmt.Errorf("%w: %s", errLocalConfigMissing, status.Path)
+	}
+	return status.Path, nil
+}
+
+func syncToClaudeCode(req syncLocalConfigRequest) error {
+	settingsPath, err := requireLocalConfigFile("claude-code")
 	if err != nil {
 		return err
 	}
-	settingsPath := filepath.Join(home, ".claude", "settings.json")
 
 	// Read existing settings
 	settings := make(map[string]interface{})
@@ -92,9 +193,6 @@ func syncToClaudeCode(req syncLocalConfigRequest) error {
 	}
 
 	// Write back
-	if errMkdir := os.MkdirAll(filepath.Dir(settingsPath), 0o700); errMkdir != nil {
-		return errMkdir
-	}
 	data, errMarshal := json.MarshalIndent(settings, "", "  ")
 	if errMarshal != nil {
 		return errMarshal
@@ -103,17 +201,12 @@ func syncToClaudeCode(req syncLocalConfigRequest) error {
 }
 
 func syncToCodex(req syncLocalConfigRequest) error {
-	home, err := os.UserHomeDir()
+	configPath, err := requireLocalConfigFile("codex")
 	if err != nil {
 		return err
 	}
-	codexDir := filepath.Join(home, ".codex")
-	configPath := filepath.Join(codexDir, "config.toml")
+	codexDir := filepath.Dir(configPath)
 	authPath := filepath.Join(codexDir, "auth.json")
-
-	if errMkdir := os.MkdirAll(codexDir, 0o700); errMkdir != nil {
-		return errMkdir
-	}
 
 	// Read existing config.toml
 	cfg := make(map[string]interface{})

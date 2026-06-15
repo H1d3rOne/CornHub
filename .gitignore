@@ -32,6 +32,8 @@ auths/*
 
 # Documentation
 docs/*
+!docs/archive/
+!docs/archive/*.md
 !docs/security-management-hardening.md
 !docs/quick-start.md
 !docs/security-features.md
@@ -63,3 +65,8 @@ _bmad-output/*
 .DS_Store
 ._*
 .gocache/
+
+# Local runtime/test artifacts
+.cornhub.pid
+cornhub.out
+.playwright-cli/

@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/registry"
+	helpers "github.com/H1d3rOne/CornHub/v7/internal/runtime/executor/helps"
 	securityaudit "github.com/H1d3rOne/CornHub/v7/internal/security/audit"
 	"github.com/H1d3rOne/CornHub/v7/internal/security/contract"
 	"github.com/H1d3rOne/CornHub/v7/internal/security/identity"
@@ -28,6 +31,581 @@ func newDetectMgr(rules []traffic.DetectionRule) *traffic.Manager {
 	m := traffic.NewManager()
 	m.SetDetection(true, rules)
 	return m
+}
+
+func TestShouldInterceptTrafficProviderRoutesOnly(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "admin page", path: "/admin", want: false},
+		{name: "dashboard page", path: "/dashboard", want: false},
+		{name: "management html", path: "/management.html", want: false},
+		{name: "management api", path: "/v0/management/providers", want: false},
+		{name: "health", path: "/healthz", want: false},
+		{name: "keep alive", path: "/keep-alive", want: false},
+		{name: "gateway root", path: "/", want: false},
+		{name: "local api", path: "/api/health", want: false},
+		{name: "model list", path: "/v1/models", want: false},
+		{name: "openai chat", path: "/v1/chat/completions", want: true},
+		{name: "openai responses", path: "/v1/responses", want: true},
+		{name: "claude messages", path: "/v1/messages", want: true},
+		{name: "gemini generate", path: "/v1beta/models/gemini-pro:generateContent", want: true},
+		{name: "codex direct", path: "/backend-api/codex/responses", want: true},
+		{name: "amp provider", path: "/api/provider/openai/v1/chat/completions", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldInterceptTraffic(tc.path); got != tc.want {
+				t.Fatalf("shouldInterceptTraffic(%q) = %t, want %t", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTrafficMiddlewareSkipsGatewayRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{Enabled: true, MaxEntries: 10}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.Any("/*route", func(c *gin.Context) {
+		c.String(http.StatusOK, "ok")
+	})
+
+	gatewayRequests := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodGet, path: "/admin"},
+		{method: http.MethodGet, path: "/management.html"},
+		{method: http.MethodGet, path: "/dashboard"},
+		{method: http.MethodGet, path: "/healthz"},
+		{method: http.MethodGet, path: "/keep-alive"},
+		{method: http.MethodPut, path: "/v0/management/traffic-enabled", body: `{"value":true}`},
+		{method: http.MethodPost, path: "/api/logs", body: `{}`},
+	}
+	for _, reqInfo := range gatewayRequests {
+		req := httptest.NewRequest(reqInfo.method, reqInfo.path, strings.NewReader(reqInfo.body))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s status = %d, want 200", reqInfo.method, reqInfo.path, w.Code)
+		}
+	}
+	if entries := mgr.Entries(10, 0); len(entries) != 0 {
+		t.Fatalf("gateway routes should not be recorded, got %#v", entries)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("provider status = %d, want 200", w.Code)
+	}
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 || entries[0].Path != "/v1/chat/completions" {
+		t.Fatalf("provider route should be recorded once, got %#v", entries)
+	}
+}
+
+func TestTrafficMiddlewareRecordsWhenOnlyPersistenceEnabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{Enabled: false, MaxEntries: 10, PersistToDisk: true}, t.TempDir())
+	mgr.SetDetection(false, nil)
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"model": "persist-only", "usage": gin.H{"total_tokens": 3}})
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"persist-only"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("provider status = %d, want 200", w.Code)
+	}
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 || entries[0].Path != "/v1/chat/completions" {
+		t.Fatalf("provider route should be recorded with persistence only, got %#v", entries)
+	}
+	history := mgr.PersistedEntries(10, 0)
+	if len(history) != 1 || history[0].Path != "/v1/chat/completions" {
+		t.Fatalf("provider route should be persisted with persistence only, got %#v", history)
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptHoldsRequestUntilAccept(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:          true,
+			Providers:        []string{"openai"},
+			InterceptRequest: true,
+			TimeoutSeconds:   60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	reached := make(chan struct{}, 1)
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		reached <- struct{}{}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseRequest {
+		t.Fatalf("event = %#v, want openai request event", event)
+	}
+	select {
+	case <-done:
+		t.Fatal("downstream client received response before live intercept accept")
+	case <-reached:
+		t.Fatal("handler was reached before live intercept accept")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if !mgr.AcceptLiveInterceptEvent(event.ID) {
+		t.Fatalf("AcceptLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
+			t.Fatalf("response after accept = %d %q, want 200 ok", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not complete after live intercept accept")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptAppliesAcceptedRequestModification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:          true,
+			Providers:        []string{"openai"},
+			InterceptRequest: true,
+			TimeoutSeconds:   60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		body, errRead := io.ReadAll(c.Request.Body)
+		if errRead != nil {
+			t.Fatalf("read request body: %v", errRead)
+		}
+		if string(body) != `{"model":"edited"}` {
+			t.Fatalf("handler body = %q, want edited body", string(body))
+		}
+		if got := c.Request.Header.Get("X-Edited"); got != "yes" {
+			t.Fatalf("handler X-Edited = %q, want yes", got)
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"original"}`))
+		req.Header.Set("X-Original", "client")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if !mgr.AcceptLiveInterceptEventWithModification(event.ID, traffic.LiveInterceptModification{
+		Headers: map[string][]string{"X-Edited": {"yes"}},
+		Body:    `{"model":"edited"}`,
+		BodySet: true,
+	}) {
+		t.Fatalf("AcceptLiveInterceptEventWithModification(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok":true`) {
+			t.Fatalf("response after edited accept = %d %q, want 200 ok", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not complete after edited live intercept accept")
+	}
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	if entries[0].ReqBody != `{"model":"original"}` {
+		t.Fatalf("entry request body = %q, want original client body", entries[0].ReqBody)
+	}
+	if !entries[0].Rewritten {
+		t.Fatal("entry should mark accepted live request edit as rewritten")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptDiscardBlocksRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:          true,
+			Providers:        []string{"openai"},
+			InterceptRequest: true,
+			TimeoutSeconds:   60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	reached := make(chan struct{}, 1)
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		reached <- struct{}{}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseRequest {
+		t.Fatalf("event = %#v, want openai request event", event)
+	}
+	if !mgr.DiscardLiveInterceptEvent(event.ID) {
+		t.Fatalf("DiscardLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case <-reached:
+		t.Fatal("handler was reached after request discard")
+	case w := <-done:
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "traffic_live_intercept_discarded") {
+			t.Fatalf("response after discard = %d %q, want 403 discarded", w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("X-Traffic-Live-Intercept"); got != "discarded" {
+			t.Fatalf("X-Traffic-Live-Intercept = %q, want discarded", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not complete after live intercept discard")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptUsesModelProviderCandidates(t *testing.T) {
+	const clientID = "traffic-live-intercept-candidate-test"
+	registry.GetGlobalRegistry().RegisterClient(clientID, "openai", []*registry.ModelInfo{{ID: "live-candidate-model"}})
+	t.Cleanup(func() {
+		registry.GetGlobalRegistry().UnregisterClient(clientID)
+	})
+
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:          true,
+			Providers:        []string{"openai"},
+			InterceptRequest: true,
+			TimeoutSeconds:   60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"live-candidate-model"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" {
+		t.Fatalf("candidate event provider = %q, want openai", event.Provider)
+	}
+	select {
+	case <-done:
+		t.Fatal("model-provider candidate request completed before accept")
+	case <-time.After(40 * time.Millisecond):
+	}
+	if !mgr.AcceptLiveInterceptEvent(event.ID) {
+		t.Fatalf("AcceptLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK {
+			t.Fatalf("response status = %d, want 200", w.Code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("candidate request did not complete after accept")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptHoldsResponseUntilAccept(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:           true,
+			Providers:         []string{"openai"},
+			InterceptResponse: true,
+			TimeoutSeconds:    60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"provider_response": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseResponse {
+		t.Fatalf("event = %#v, want openai response event", event)
+	}
+	select {
+	case <-done:
+		t.Fatal("downstream client received provider response before live intercept accept")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if !mgr.AcceptLiveInterceptEvent(event.ID) {
+		t.Fatalf("AcceptLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"provider_response":true`) {
+			t.Fatalf("response after accept = %d %q, want provider response", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("response did not complete after live intercept accept")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptAppliesAcceptedResponseModification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:           true,
+			Providers:         []string{"openai"},
+			InterceptResponse: true,
+			TimeoutSeconds:    60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		c.Header("X-Origin", "provider")
+		c.String(http.StatusOK, `{"provider_response":true}`)
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseResponse {
+		t.Fatalf("event = %#v, want openai response event", event)
+	}
+	if !mgr.AcceptLiveInterceptEventWithModification(event.ID, traffic.LiveInterceptModification{
+		Headers: map[string][]string{
+			"Content-Type": {"application/json"},
+			"X-Edited":     {"yes"},
+		},
+		Body:    `{"operator_edited":true}`,
+		BodySet: true,
+	}) {
+		t.Fatalf("AcceptLiveInterceptEventWithModification(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK {
+			t.Fatalf("response status = %d, want 200", w.Code)
+		}
+		if got := w.Body.String(); got != `{"operator_edited":true}` {
+			t.Fatalf("response body = %q, want edited body", got)
+		}
+		if got := w.Header().Get("X-Edited"); got != "yes" {
+			t.Fatalf("X-Edited = %q, want yes", got)
+		}
+		if got := w.Header().Get("X-Origin"); got != "" {
+			t.Fatalf("X-Origin = %q, want removed by edited response headers", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("response did not complete after edited live intercept accept")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptDiscardBlocksResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:           true,
+			Providers:         []string{"openai"},
+			InterceptResponse: true,
+			TimeoutSeconds:    60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	reached := make(chan struct{}, 1)
+	r.POST("/api/provider/openai/v1/chat/completions", func(c *gin.Context) {
+		reached <- struct{}{}
+		c.JSON(http.StatusOK, gin.H{"provider_response": true})
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/provider/openai/v1/chat/completions", strings.NewReader(`{"model":"test"}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseResponse {
+		t.Fatalf("event = %#v, want openai response event", event)
+	}
+	select {
+	case <-reached:
+	case <-time.After(time.Second):
+		t.Fatal("provider handler was not reached before response discard")
+	}
+	if !mgr.DiscardLiveInterceptEvent(event.ID) {
+		t.Fatalf("DiscardLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "provider_response") || !strings.Contains(w.Body.String(), "traffic_live_intercept_discarded") {
+			t.Fatalf("response after discard = %d %q, want discarded error only", w.Code, w.Body.String())
+		}
+		if got := w.Header().Get("X-Traffic-Live-Intercept"); got != "discarded" {
+			t.Fatalf("X-Traffic-Live-Intercept = %q, want discarded", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("response did not complete after live intercept discard")
+	}
+}
+
+func TestTrafficMiddlewareLiveInterceptPrebuffersStreamingResponseByModelProviderCandidate(t *testing.T) {
+	const clientID = "traffic-live-intercept-stream-candidate-test"
+	registry.GetGlobalRegistry().RegisterClient(clientID, "openai", []*registry.ModelInfo{{ID: "live-stream-model"}})
+	t.Cleanup(func() {
+		registry.GetGlobalRegistry().UnregisterClient(clientID)
+	})
+
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		MaxEntries: 10,
+		LiveIntercept: traffic.LiveInterceptSettings{
+			Enabled:           true,
+			Providers:         []string{"openai"},
+			InterceptResponse: true,
+			TimeoutSeconds:    60,
+		},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"))
+		c.Writer.Flush()
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"live-stream-model","stream":true}`))
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+
+	event := waitForMiddlewareLiveEvent(t, mgr)
+	if event.Provider != "openai" || event.Phase != traffic.PhaseResponse {
+		t.Fatalf("event = %#v, want openai streaming response event", event)
+	}
+	select {
+	case <-done:
+		t.Fatal("streaming response completed before live intercept accept")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if !mgr.AcceptLiveInterceptEvent(event.ID) {
+		t.Fatalf("AcceptLiveInterceptEvent(%d) returned false", event.ID)
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "hello") {
+			t.Fatalf("stream response after accept = %d %q, want SSE body", w.Code, w.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("streaming response did not complete after live intercept accept")
+	}
+}
+
+func waitForMiddlewareLiveEvent(t *testing.T, mgr *traffic.Manager) traffic.LiveInterceptEventView {
+	t.Helper()
+	deadline := time.After(time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("timeout waiting for live intercept event")
+		case <-tick.C:
+			events := mgr.LiveInterceptEvents(0, 10)
+			if len(events) > 0 {
+				return events[0]
+			}
+		}
+	}
 }
 
 func TestTrafficMiddlewareBlocksRequest(t *testing.T) {
@@ -1587,6 +2165,35 @@ func TestTrafficMiddlewareRecordsUpstreamRawResponseDigest(t *testing.T) {
 	}
 }
 
+func TestTrafficMiddlewareExtractsTokensFromUpstreamRawResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := newDetectMgr(nil)
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	upstreamPayload := []byte(`{"model":"translated-model","choices":[{"message":{"role":"assistant","content":"translated"}}]}`)
+	upstreamRawPayload := []byte("data: {\"choices\":[{\"delta\":{\"content\":\"translated\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":7,\"total_tokens\":23}}\n\ndata: [DONE]\n\n")
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		provenance.RecordUpstreamResponseBytes(c.Request.Context(), upstreamPayload)
+		provenance.RecordUpstreamRawResponseBytes(c.Request.Context(), upstreamRawPayload)
+		c.Header("Content-Type", "application/json")
+		_, _ = c.Writer.Write(upstreamPayload)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"client-model"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.Tokens.InputTokens != 16 || entry.Tokens.OutputTokens != 7 || entry.Tokens.TotalTokens != 23 {
+		t.Fatalf("entry tokens = %#v, want 16/7/23", entry.Tokens)
+	}
+}
+
 func TestTrafficMiddlewareRecordsVerifiedRelaySignature(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	pub, priv, errKey := ed25519.GenerateKey(nil)
@@ -2051,4 +2658,118 @@ func detectionByRule(findings []traffic.Detection, ruleName string) *traffic.Det
 		}
 	}
 	return nil
+}
+
+func TestTrafficMiddlewareLogsOriginalClientRequestAfterRewrite(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		Enabled:    true,
+		MaxEntries: 10,
+		Rules: []traffic.Rule{{
+			Enabled:     true,
+			Phase:       traffic.PhaseRequest,
+			BodyPattern: `client-original`,
+			BodyReplace: `gateway-rewritten`,
+			SetHeaders:  map[string]string{"X-Rewritten": "yes"},
+		}},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		body, errRead := io.ReadAll(c.Request.Body)
+		if errRead != nil {
+			t.Fatalf("read request body: %v", errRead)
+		}
+		if string(body) != `{"message":"gateway-rewritten"}` {
+			t.Fatalf("handler body = %q, want rewritten body", string(body))
+		}
+		if got := c.Request.Header.Get("X-Rewritten"); got != "yes" {
+			t.Fatalf("handler header X-Rewritten = %q, want yes", got)
+		}
+		c.String(http.StatusOK, `{"ok":true}`)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"message":"client-original"}`))
+	req.Header.Set("X-Client", "original")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.ReqBody != `{"message":"client-original"}` {
+		t.Fatalf("entry request body = %q, want original client body", entry.ReqBody)
+	}
+	if entry.ReqBodyHash != provenance.BodyDigest([]byte(`{"message":"client-original"}`)) {
+		t.Fatalf("entry request digest = %q, want original digest", entry.ReqBodyHash)
+	}
+	if got := entry.ReqHeaders["X-Rewritten"]; len(got) != 0 {
+		t.Fatalf("entry request headers should be original, got rewritten header %#v", got)
+	}
+	if got := entry.ReqHeaders["X-Client"]; len(got) != 1 || got[0] != "original" {
+		t.Fatalf("entry request headers missing original header: %#v", entry.ReqHeaders)
+	}
+	if !entry.Rewritten {
+		t.Fatal("entry should mark rewrite")
+	}
+}
+
+func TestTrafficMiddlewareLogsUpstreamResponseBeforeGatewayRewrite(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mgr := traffic.NewManager()
+	mgr.SetConfig(traffic.Config{
+		Enabled:    true,
+		MaxEntries: 10,
+		Rules: []traffic.Rule{{
+			Enabled:     true,
+			Phase:       traffic.PhaseResponse,
+			BodyPattern: `upstream-original`,
+			BodyReplace: `client-rewritten`,
+		}},
+	}, "")
+
+	r := gin.New()
+	r.Use(TrafficMiddleware(mgr))
+	r.POST("/v1/chat/completions", func(c *gin.Context) {
+		helpCtx := context.WithValue(c.Request.Context(), "gin", c)
+		helpCtx = logging.WithResponseHeadersHolder(helpCtx)
+		headers := http.Header{"X-Upstream-Request-Id": {"up-123"}, "Content-Type": {"application/json"}}
+		helpersPayload := []byte(`{"model":"upstream-model","usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5},"message":"upstream-original"}`)
+		helpers.RecordAPIResponseMetadata(helpCtx, nil, http.StatusOK, headers)
+		helpers.AppendAPIResponseChunk(helpCtx, nil, helpersPayload)
+		c.Header("Content-Type", "application/json")
+		c.String(http.StatusOK, string(helpersPayload))
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"client-model"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if !strings.Contains(w.Body.String(), "client-rewritten") || strings.Contains(w.Body.String(), "upstream-original") {
+		t.Fatalf("client body should be rewritten, got %q", w.Body.String())
+	}
+	entries := mgr.Entries(10, 0)
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if !strings.Contains(entry.RespBody, "client-rewritten") {
+		t.Fatalf("entry final response body = %q, want client-facing rewrite", entry.RespBody)
+	}
+	if !strings.Contains(entry.UpstreamRespBody, "upstream-original") || strings.Contains(entry.UpstreamRespBody, "client-rewritten") {
+		t.Fatalf("entry upstream body = %q, want original upstream body", entry.UpstreamRespBody)
+	}
+	if entry.UpstreamRespBodyHash != provenance.BodyDigest([]byte(entry.UpstreamRespBody)) {
+		t.Fatalf("upstream body hash = %q, want digest of upstream body", entry.UpstreamRespBodyHash)
+	}
+	if got := entry.UpstreamRespHeaders["X-Upstream-Request-Id"]; len(got) != 1 || got[0] != "up-123" {
+		t.Fatalf("entry upstream headers = %#v, want X-Upstream-Request-Id", entry.UpstreamRespHeaders)
+	}
+	if entry.Model != "upstream-model" || entry.Tokens.TotalTokens != 5 {
+		t.Fatalf("entry metadata = model %q tokens %#v, want upstream model/tokens", entry.Model, entry.Tokens)
+	}
 }

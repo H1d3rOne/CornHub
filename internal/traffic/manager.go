@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,18 +29,38 @@ type Entry struct {
 	Method       string              `json:"method"`
 	Path         string              `json:"path"`
 	Provider     string              `json:"provider,omitempty"`
+	Model        string              `json:"model,omitempty"`
 	Status       int                 `json:"status"`
 	DurationMs   int64               `json:"duration-ms"`
+	Tokens       TokenUsage          `json:"tokens,omitempty"`
 	ReqHeaders   map[string][]string `json:"req-headers"`
 	ReqBody      string              `json:"req-body"`
 	ReqBodyHash  string              `json:"req-body-hash,omitempty"`
 	RespHeaders  map[string][]string `json:"resp-headers"`
 	RespBody     string              `json:"resp-body"`
 	RespBodyHash string              `json:"resp-body-hash,omitempty"`
-	Streaming    bool                `json:"streaming"`
-	Rewritten    bool                `json:"rewritten"`
-	Provenance   *Provenance         `json:"provenance,omitempty"`
-	Findings     []Detection         `json:"findings,omitempty"`
+	// UpstreamResp* captures the provider response observed before gateway
+	// response rewriting, translation, or enforcement. Resp* remains the final
+	// client-facing response for backwards compatibility.
+	UpstreamRespHeaders       map[string][]string `json:"upstream-resp-headers,omitempty"`
+	UpstreamRespBody          string              `json:"upstream-resp-body,omitempty"`
+	UpstreamRespBodyHash      string              `json:"upstream-resp-body-hash,omitempty"`
+	UpstreamRespBodyTruncated bool                `json:"upstream-resp-body-truncated,omitempty"`
+	UpstreamRawRespBody       string              `json:"upstream-raw-resp-body,omitempty"`
+	UpstreamRawRespBodyHash   string              `json:"upstream-raw-resp-body-hash,omitempty"`
+	UpstreamRawRespTruncated  bool                `json:"upstream-raw-resp-truncated,omitempty"`
+	Streaming                 bool                `json:"streaming"`
+	Rewritten                 bool                `json:"rewritten"`
+	Provenance                *Provenance         `json:"provenance,omitempty"`
+	Findings                  []Detection         `json:"findings,omitempty"`
+}
+
+// TokenUsage is a provider-neutral token summary derived from the processed
+// response body when available.
+type TokenUsage struct {
+	InputTokens  int64 `json:"input_tokens,omitempty"`
+	OutputTokens int64 `json:"output_tokens,omitempty"`
+	TotalTokens  int64 `json:"total_tokens,omitempty"`
 }
 
 // Provenance is a bounded, public response-origin summary stored with traffic
@@ -81,6 +102,7 @@ type Config struct {
 	MaxEntries        int
 	PersistToDisk     bool
 	Rules             []Rule
+	LiveIntercept     LiveInterceptSettings
 	SecurityMode      string
 	RelayVerification RelayVerificationConfig
 	ShadowReplay      ShadowReplayConfig
@@ -147,6 +169,8 @@ type ShadowReplayJobStatus struct {
 // traffic log. It is safe for concurrent use.
 type Manager struct {
 	mu                  sync.RWMutex
+	liveMu              sync.Mutex
+	diskMu              sync.Mutex
 	enabled             bool
 	maxEntries          int
 	persist             bool
@@ -166,6 +190,10 @@ type Manager struct {
 	replayWorkerWG      sync.WaitGroup
 	entries             []*Entry
 	seq                 uint64
+	loadedLogPath       string
+	liveSettings        LiveInterceptSettings
+	liveSeq             uint64
+	liveEvents          []*liveInterceptEvent
 }
 
 // NewManager creates an empty disabled Manager.
@@ -248,7 +276,20 @@ func (m *Manager) SetConfig(cfg Config, logDir string) {
 	if len(m.entries) > m.maxEntries {
 		m.entries = m.entries[len(m.entries)-m.maxEntries:]
 	}
+	loadLogPath := ""
+	if m.persist && strings.TrimSpace(logDir) != "" {
+		loadLogPath = filepath.Join(logDir, trafficLogFileName)
+		if filepath.Clean(loadLogPath) == m.loadedLogPath {
+			loadLogPath = ""
+		}
+	}
 	m.mu.Unlock()
+
+	m.SetLiveInterceptSettings(cfg.LiveIntercept)
+
+	if loadLogPath != "" {
+		m.loadDisk(loadLogPath)
+	}
 
 	if workerCtx != nil && queue != nil {
 		m.startShadowReplayWorkers(workerCtx, queue, workers)
@@ -603,6 +644,17 @@ func (m *Manager) Enabled() bool {
 	return m.enabled
 }
 
+// PersistToDiskEnabled reports whether captured entries should be appended to
+// the historical traffic log.
+func (m *Manager) PersistToDiskEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.persist && strings.TrimSpace(m.logDir) != ""
+}
+
 // Rules returns a copy of the current rules for display.
 func (m *Manager) Rules() []Rule {
 	if m == nil {
@@ -651,6 +703,47 @@ func (m *Manager) Get(id uint64) *Entry {
 	return nil
 }
 
+// PersistedEntries returns captured entries from the append-only traffic log.
+// It is intended for historical management views; live tailing should use Entries.
+func (m *Manager) PersistedEntries(limit int, after uint64) []*Entry {
+	if m == nil {
+		return nil
+	}
+	path := m.persistedLogPath()
+	if path == "" {
+		return nil
+	}
+	entries, _ := m.readDiskEntries(path, limit, after)
+	return entries
+}
+
+// GetPersisted returns a single entry from the append-only traffic log.
+func (m *Manager) GetPersisted(id uint64) *Entry {
+	if m == nil || id == 0 {
+		return nil
+	}
+	path := m.persistedLogPath()
+	if path == "" {
+		return nil
+	}
+	entries, _ := m.readDiskEntries(path, 0, 0)
+	for _, entry := range entries {
+		if entry != nil && entry.ID == id {
+			return entry
+		}
+	}
+	return nil
+}
+
+func (m *Manager) persistedLogPath() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if !m.persist || strings.TrimSpace(m.logDir) == "" {
+		return ""
+	}
+	return filepath.Join(m.logDir, trafficLogFileName)
+}
+
 // Clear removes all in-memory entries.
 func (m *Manager) Clear() {
 	if m == nil {
@@ -689,6 +782,9 @@ func (m *Manager) Record(e *Entry) {
 }
 
 func (m *Manager) appendDisk(logDir string, e *Entry) {
+	m.diskMu.Lock()
+	defer m.diskMu.Unlock()
+
 	data, err := json.Marshal(e)
 	if err != nil {
 		log.Errorf("traffic: marshal entry: %v", err)
@@ -717,6 +813,138 @@ func (m *Manager) appendDisk(logDir string, e *Entry) {
 	if errFlush := w.Flush(); errFlush != nil {
 		log.Errorf("traffic: flush %s: %v", path, errFlush)
 	}
+}
+
+func (m *Manager) loadDisk(path string) {
+	path = filepath.Clean(strings.TrimSpace(path))
+	if path == "" || m == nil {
+		return
+	}
+	maxEntries := m.currentMaxEntries()
+	loaded, maxID := m.readDiskEntries(path, maxEntries, 0)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadedLogPath == path {
+		return
+	}
+	m.entries = mergeEntriesByID(m.entries, loaded, m.maxEntries)
+	for _, entry := range m.entries {
+		if entry != nil && entry.ID > maxID {
+			maxID = entry.ID
+		}
+	}
+	if maxID > m.seq {
+		m.seq = maxID
+	}
+	m.loadedLogPath = path
+}
+
+func (m *Manager) readDiskEntries(path string, limit int, after uint64) ([]*Entry, uint64) {
+	path = filepath.Clean(strings.TrimSpace(path))
+	if path == "" || m == nil {
+		return nil, 0
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	m.diskMu.Lock()
+	defer m.diskMu.Unlock()
+
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			m.markDiskLoaded(path)
+			return nil, 0
+		}
+		log.Errorf("traffic: open persisted log %s: %v", path, err)
+		return nil, 0
+	}
+	defer func() {
+		if errClose := f.Close(); errClose != nil {
+			log.Errorf("traffic: close persisted log %s: %v", path, errClose)
+		}
+	}()
+
+	loaded := make([]*Entry, 0, max(limit, 0))
+	var maxID uint64
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 128<<20)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var entry Entry
+		if errUnmarshal := json.Unmarshal([]byte(line), &entry); errUnmarshal != nil {
+			log.Warnf("traffic: skip malformed persisted entry %s:%d: %v", path, lineNo, errUnmarshal)
+			continue
+		}
+		if entry.ID > maxID {
+			maxID = entry.ID
+		}
+		if entry.ID <= after {
+			continue
+		}
+		entryCopy := entry
+		loaded = append(loaded, &entryCopy)
+		if limit > 0 && len(loaded) > limit {
+			loaded = loaded[len(loaded)-limit:]
+		}
+	}
+	if errScan := scanner.Err(); errScan != nil {
+		log.Warnf("traffic: read persisted log %s: %v", path, errScan)
+	}
+	return loaded, maxID
+}
+
+func (m *Manager) markDiskLoaded(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadedLogPath = path
+}
+
+func (m *Manager) currentMaxEntries() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.maxEntries <= 0 {
+		return 500
+	}
+	return m.maxEntries
+}
+
+func mergeEntriesByID(current, loaded []*Entry, maxEntries int) []*Entry {
+	if maxEntries <= 0 {
+		maxEntries = 500
+	}
+	combined := make([]*Entry, 0, len(current)+len(loaded))
+	seen := make(map[uint64]struct{}, len(current)+len(loaded))
+	for _, entry := range current {
+		if entry == nil {
+			continue
+		}
+		combined = append(combined, entry)
+		seen[entry.ID] = struct{}{}
+	}
+	for _, entry := range loaded {
+		if entry == nil {
+			continue
+		}
+		if _, ok := seen[entry.ID]; ok {
+			continue
+		}
+		combined = append(combined, entry)
+		seen[entry.ID] = struct{}{}
+	}
+	sort.SliceStable(combined, func(i, j int) bool {
+		return combined[i].ID < combined[j].ID
+	})
+	if len(combined) > maxEntries {
+		combined = combined[len(combined)-maxEntries:]
+	}
+	return combined
 }
 
 func cloneRuleConfig(r *Rule) *Rule {

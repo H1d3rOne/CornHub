@@ -659,13 +659,16 @@ func recordResponsesWebsocketGuardEntry(mgr *traffic.Manager, c *gin.Context, pr
 	if blocked {
 		status = http.StatusForbidden
 	}
+	model, tokens := traffic.ExtractModelAndTokens(string(requestBody), string(responseBody), nil)
 	entry := &traffic.Entry{
 		ID:           mgr.NextID(),
 		Timestamp:    time.Now().UnixMilli(),
 		Method:       "WEBSOCKET",
 		Path:         responsesWebsocketRequestPath(c),
 		Provider:     provider,
+		Model:        model,
 		Status:       status,
+		Tokens:       tokens,
 		ReqHeaders:   responsesWebsocketRequestHeaders(c),
 		ReqBody:      string(requestBody),
 		ReqBodyHash:  provenance.BodyDigest(requestBody),

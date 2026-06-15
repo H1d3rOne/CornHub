@@ -162,8 +162,16 @@ type ProxyPoolEntry struct {
 	Name string `yaml:"name" json:"name"`
 	// URL is the proxy URL (socks5://, socks5h://, http://, https://).
 	URL string `yaml:"url" json:"url"`
+	// Enabled controls whether this entry may be resolved by providers.
+	// Nil preserves legacy configs and is treated as enabled.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// Description is an optional human-readable description.
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// IsEnabled reports whether this proxy pool entry can be used by providers.
+func (e ProxyPoolEntry) IsEnabled() bool {
+	return e.Enabled == nil || *e.Enabled
 }
 
 // SecurityConfig configures AI security gateway enforcement.
@@ -256,6 +264,8 @@ type TrafficConfig struct {
 	PersistToDisk bool `yaml:"persist-to-disk" json:"persist-to-disk"`
 	// Rules are the rewrite rules applied to matching requests/responses.
 	Rules []traffic.Rule `yaml:"rules" json:"rules"`
+	// LiveIntercept configures operator-driven request/response holds.
+	LiveIntercept traffic.LiveInterceptSettings `yaml:"live-intercept" json:"live-intercept"`
 	// Detection configures prompt/context-injection scanning over captured traffic.
 	Detection DetectionConfig `yaml:"detection" json:"detection"`
 }
@@ -1141,6 +1151,9 @@ func (cfg *Config) ResolveProxyURL(raw string) (string, bool) {
 	for i := range cfg.ProxyPool {
 		entry := cfg.ProxyPool[i]
 		if strings.EqualFold(strings.TrimSpace(entry.Name), name) {
+			if !entry.IsEnabled() {
+				return trimmed, false
+			}
 			urlValue := strings.TrimSpace(entry.URL)
 			if urlValue == "" {
 				return trimmed, false
@@ -1548,6 +1561,10 @@ func appendPath(path []string, key string) []string {
 // represents a known default value that should not be written to the config file.
 // This prevents non-zero defaults from polluting the config.
 func isKnownDefaultValue(path []string, node *yaml.Node) bool {
+	if strings.Join(path, ".") == "proxy-pool.enabled" && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!bool" {
+		return false
+	}
+
 	// First check if it's a zero value
 	if isZeroValueNode(node) {
 		return true

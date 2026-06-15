@@ -24,6 +24,7 @@ import (
 	"github.com/H1d3rOne/CornHub/v7/internal/security/provenance"
 	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
 	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
+	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/gin-gonic/gin"
 )
 
@@ -38,7 +39,9 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 		intercept := mgr != nil && mgr.Enabled()
 		detect := mgr != nil && mgr.DetectionEnabled()
 		relayFailClosed := mgr != nil && mgr.RelayFailClosedEnabled()
-		if !intercept && !detect && !relayFailClosed {
+		persistLog := mgr != nil && mgr.PersistToDiskEnabled()
+		liveIntercept := mgr != nil && mgr.LiveInterceptEnabled()
+		if !intercept && !detect && !relayFailClosed && !persistLog && !liveIntercept {
 			c.Next()
 			return
 		}
@@ -54,18 +57,65 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 			return
 		}
 
-		upstreamRecorder := provenance.NewDigestRecorder()
-		upstreamRawRecorder := provenance.NewDigestRecorder()
+		requestCtx := logging.WithResponseHeadersHolder(c.Request.Context())
+		upstreamRecorder := provenance.NewBodyRecorder(maxCapturedTrafficBodyBytes)
+		upstreamRawRecorder := provenance.NewBodyRecorder(maxCapturedTrafficBodyBytes)
 		c.Set(provenance.UpstreamResponseDigestGinKey, upstreamRecorder)
 		c.Set(provenance.UpstreamRawResponseDigestGinKey, upstreamRawRecorder)
-		c.Request = c.Request.WithContext(provenance.WithUpstreamResponseDigestRecorder(c.Request.Context(), upstreamRecorder))
+		c.Request = c.Request.WithContext(provenance.WithUpstreamResponseDigestRecorder(requestCtx, upstreamRecorder))
 		c.Request = c.Request.WithContext(provenance.WithUpstreamRawResponseDigestRecorder(c.Request.Context(), upstreamRawRecorder))
 
 		method := c.Request.Method
 
 		// Capture and optionally rewrite the request body.
 		reqBody, reqBodyCaptured, reqBodyTruncated := captureTrafficRequestBody(c.Request)
+		clientReqBody := append([]byte(nil), reqBody...)
+		clientReqBodyTruncated := reqBodyTruncated
+		clientReqHeaders := cloneTrafficHeader(c.Request.Header)
+		clientReqDigest := capturedBodyDigest(clientReqBody, reqBodyCaptured)
+		requestProvider := trafficProviderForRequest(c, path)
+		requestLiveProvider := trafficLiveProviderForRequest(mgr, c, path, clientReqBody)
 		reqChanged := false
+		if liveIntercept {
+			model, tokens := traffic.ExtractModelAndTokens(string(clientReqBody), "", nil)
+			entry := &traffic.Entry{
+				Timestamp:   time.Now().UnixMilli(),
+				Method:      method,
+				Path:        path,
+				Provider:    requestLiveProvider,
+				Model:       model,
+				Tokens:      tokens,
+				ReqHeaders:  traffic.HeaderMap(clientReqHeaders),
+				ReqBody:     trafficBodyForLog(clientReqBody, clientReqBodyTruncated),
+				ReqBodyHash: clientReqDigest,
+			}
+			result := mgr.WaitLiveInterceptResult(c.Request.Context(), traffic.PhaseRequest, requestLiveProvider, entry)
+			switch result.Decision {
+			case traffic.LiveInterceptDecisionAccept, traffic.LiveInterceptDecisionRelease:
+				if result.Decision == traffic.LiveInterceptDecisionAccept {
+					if applyLiveInterceptRequestModification(c.Request, result.Modification, &reqBody, &reqBodyCaptured, &reqBodyTruncated) {
+						reqChanged = true
+					}
+				}
+			case traffic.LiveInterceptDecisionDiscard:
+				c.Header("X-Traffic-Live-Intercept", "discarded")
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"error": gin.H{
+						"message": "request discarded by live intercept",
+						"type":    "traffic_live_intercept_discarded",
+					},
+				})
+				return
+			default:
+				c.AbortWithStatusJSON(http.StatusGatewayTimeout, gin.H{
+					"error": gin.H{
+						"message": "request timed out waiting for live intercept accept",
+						"type":    "traffic_live_intercept_timeout",
+					},
+				})
+				return
+			}
+		}
 		if intercept {
 			if reqBodyCaptured {
 				newReqBody, changed := mgr.ApplyRequest(path, method, c.Request.Header, reqBody)
@@ -95,12 +145,13 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 			reqFindings, blocked := decideGuardFindings(trafficSecurityContext(c), reqFindings, guardDecisionOptions{
 				Path:     path,
 				Method:   method,
-				Provider: trafficProvider(c),
+				Provider: trafficProviderForRequest(c, path),
 				Phase:    traffic.PhaseRequest,
 			})
 			storeGuardFindings(c, reqFindings)
 			findings = append(findings, reqFindings...)
 			if blocked {
+				model, tokens := traffic.ExtractModelAndTokens(string(clientReqBody), "", nil)
 				c.Header("X-Guard-Blocked", "request")
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 					"error": gin.H{
@@ -113,11 +164,13 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 					Timestamp:   time.Now().UnixMilli(),
 					Method:      method,
 					Path:        path,
-					Provider:    trafficProvider(c),
+					Provider:    trafficProviderForRequest(c, path),
+					Model:       model,
 					Status:      http.StatusForbidden,
-					ReqHeaders:  traffic.HeaderMap(c.Request.Header),
-					ReqBody:     trafficBodyForLog(reqBody, reqBodyTruncated),
-					ReqBodyHash: capturedBodyDigest(reqBody, reqBodyCaptured),
+					Tokens:      tokens,
+					ReqHeaders:  traffic.HeaderMap(clientReqHeaders),
+					ReqBody:     trafficBodyForLog(clientReqBody, clientReqBodyTruncated),
+					ReqBodyHash: clientReqDigest,
 					Findings:    reqFindings,
 				})
 				return
@@ -130,13 +183,14 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 			ginCtx:                 c,
 			path:                   path,
 			method:                 method,
-			provider:               trafficProvider(c),
+			provider:               firstNonEmptyString(requestProvider, requestLiveProvider),
+			providerCandidates:     trafficProviderCandidatesForRequest(c, path, clientReqBody),
 			intercept:              intercept,
 			detect:                 detect,
-			requestDigest:          capturedBodyDigest(reqBody, reqBodyCaptured),
-			requestBody:            append([]byte(nil), reqBody...),
-			requestBodyCaptured:    reqBodyCaptured && !reqBodyTruncated,
-			requestHeader:          cloneTrafficHeader(c.Request.Header),
+			requestDigest:          clientReqDigest,
+			requestBody:            append([]byte(nil), clientReqBody...),
+			requestBodyCaptured:    reqBodyCaptured && !clientReqBodyTruncated,
+			requestHeader:          clientReqHeaders,
 			responseHash:           sha256.New(),
 			translatedResponseHash: sha256.New(),
 		}
@@ -148,25 +202,41 @@ func TrafficMiddleware(mgr *traffic.Manager) gin.HandlerFunc {
 
 		respBody, respChanged, responseProvenance := wrapper.finalize()
 		findings = append(findings, wrapper.findings...)
+		upstreamRespBody, upstreamRespBodyTruncated := wrapper.upstreamResponseBody()
+		upstreamRawRespBody, upstreamRawRespBodyTruncated := wrapper.upstreamRawResponseBody()
+		model, tokens := extractTrafficDisplayMetadata(string(clientReqBody), responseProvenance,
+			trafficBodyForLog(upstreamRespBody, upstreamRespBodyTruncated),
+			trafficBodyForLog(upstreamRawRespBody, upstreamRawRespBodyTruncated),
+			string(respBody),
+		)
 
 		entry := &traffic.Entry{
-			ID:           mgr.NextID(),
-			Timestamp:    start.UnixMilli(),
-			Method:       method,
-			Path:         path,
-			Provider:     trafficProviderWithBinding(c),
-			Status:       wrapper.status(),
-			DurationMs:   duration,
-			ReqHeaders:   traffic.HeaderMap(c.Request.Header),
-			ReqBody:      trafficBodyForLog(reqBody, reqBodyTruncated),
-			ReqBodyHash:  capturedBodyDigest(reqBody, reqBodyCaptured),
-			RespHeaders:  traffic.HeaderMap(wrapper.Header()),
-			RespBody:     string(respBody),
-			RespBodyHash: responseDigestForEntry(respBody, wrapper),
-			Streaming:    wrapper.streaming,
-			Rewritten:    reqChanged || respChanged || wrapper.chunkRewritten,
-			Provenance:   responseProvenance,
-			Findings:     findings,
+			ID:                        mgr.NextID(),
+			Timestamp:                 start.UnixMilli(),
+			Method:                    method,
+			Path:                      path,
+			Provider:                  trafficProviderWithBinding(c),
+			Model:                     model,
+			Status:                    wrapper.status(),
+			DurationMs:                duration,
+			Tokens:                    tokens,
+			ReqHeaders:                traffic.HeaderMap(clientReqHeaders),
+			ReqBody:                   trafficBodyForLog(clientReqBody, clientReqBodyTruncated),
+			ReqBodyHash:               clientReqDigest,
+			RespHeaders:               traffic.HeaderMap(wrapper.Header()),
+			RespBody:                  string(respBody),
+			RespBodyHash:              responseDigestForEntry(respBody, wrapper),
+			UpstreamRespHeaders:       traffic.HeaderMap(wrapper.upstreamResponseHeaders()),
+			UpstreamRespBody:          trafficBodyForLog(upstreamRespBody, upstreamRespBodyTruncated),
+			UpstreamRespBodyHash:      wrapper.upstreamResponseDigest(),
+			UpstreamRespBodyTruncated: upstreamRespBodyTruncated,
+			UpstreamRawRespBody:       trafficBodyForLog(upstreamRawRespBody, upstreamRawRespBodyTruncated),
+			UpstreamRawRespBodyHash:   wrapper.upstreamRawResponseDigest(),
+			UpstreamRawRespTruncated:  upstreamRawRespBodyTruncated,
+			Streaming:                 wrapper.streaming,
+			Rewritten:                 reqChanged || respChanged || wrapper.chunkRewritten,
+			Provenance:                responseProvenance,
+			Findings:                  findings,
 		}
 		mgr.Record(entry)
 	}
@@ -817,19 +887,115 @@ func trafficProviderWithBinding(c *gin.Context) string {
 		return provider
 	}
 	binding := trafficProvenanceBinding(c)
-	return binding.Provider
+	if binding.Provider != "" {
+		return binding.Provider
+	}
+	if c != nil && c.Request != nil && c.Request.URL != nil {
+		return trafficProviderFromPath(c.Request.URL.Path)
+	}
+	return ""
 }
 
-// shouldInterceptTraffic mirrors shouldLogRequest: skip management endpoints and
-// internal /api routes except /api/provider.
+func trafficProviderForRequest(c *gin.Context, path string) string {
+	if provider := trafficProvider(c); provider != "" {
+		return provider
+	}
+	if c != nil {
+		if binding := trafficProvenanceBinding(c); binding.Provider != "" {
+			return binding.Provider
+		}
+	}
+	return trafficProviderFromPath(path)
+}
+
+func trafficLiveProviderForRequest(mgr *traffic.Manager, c *gin.Context, path string, body []byte) string {
+	primary := trafficProviderForRequest(c, path)
+	if mgr == nil || !mgr.LiveInterceptEnabled() {
+		return primary
+	}
+	candidates := trafficProviderCandidatesForRequest(c, path, body)
+	for _, provider := range candidates {
+		if mgr.ShouldLiveIntercept(traffic.PhaseRequest, provider) {
+			return provider
+		}
+	}
+	if primary != "" {
+		return primary
+	}
+	if mgr.ShouldLiveIntercept(traffic.PhaseRequest, "") {
+		if len(candidates) > 0 {
+			return candidates[0]
+		}
+		return ""
+	}
+	return primary
+}
+
+func trafficProviderCandidatesForRequest(c *gin.Context, path string, body []byte) []string {
+	var candidates []string
+	add := func(provider string) {
+		provider = strings.TrimSpace(provider)
+		if provider == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if strings.EqualFold(existing, provider) {
+				return
+			}
+		}
+		candidates = append(candidates, provider)
+	}
+	add(trafficProvider(c))
+	if c != nil {
+		binding := trafficProvenanceBinding(c)
+		add(binding.Provider)
+		for _, provider := range binding.ProviderCandidates {
+			add(provider)
+		}
+	}
+	add(trafficProviderFromPath(path))
+	if model, _ := traffic.ExtractModelAndTokens(string(body), "", nil); strings.TrimSpace(model) != "" {
+		for _, provider := range util.GetProviderName(model) {
+			add(provider)
+		}
+	}
+	if model := trafficModelFromPath(path); model != "" {
+		for _, provider := range util.GetProviderName(model) {
+			add(provider)
+		}
+	}
+	return candidates
+}
+
+func trafficProviderFromPath(path string) string {
+	path = strings.TrimSpace(path)
+	path = strings.TrimPrefix(path, "/")
+	parts := strings.Split(path, "/")
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == "provider" {
+		return strings.TrimSpace(parts[2])
+	}
+	return ""
+}
+
+func trafficModelFromPath(path string) string {
+	path = strings.TrimSpace(path)
+	if idx := strings.IndexAny(path, "?#"); idx >= 0 {
+		path = path[:idx]
+	}
+	const geminiPrefix = "/v1beta/models/"
+	if strings.HasPrefix(path, geminiPrefix) {
+		model := strings.TrimPrefix(path, geminiPrefix)
+		if idx := strings.Index(model, ":"); idx >= 0 {
+			model = model[:idx]
+		}
+		return strings.TrimSpace(model)
+	}
+	return ""
+}
+
+// shouldInterceptTraffic keeps traffic capture scoped to provider-facing API calls.
 func shouldInterceptTraffic(path string) bool {
-	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/management") {
-		return false
-	}
-	if strings.HasPrefix(path, "/api") {
-		return strings.HasPrefix(path, "/api/provider")
-	}
-	return true
+	return traffic.IsProviderTrafficPath(path)
 }
 
 func captureTrafficRequestBody(req *http.Request) ([]byte, bool, bool) {
@@ -852,9 +1018,40 @@ func captureTrafficRequestBody(req *http.Request) ([]byte, bool, bool) {
 	return raw, true, false
 }
 
+func extractTrafficDisplayMetadata(requestBody string, prov *traffic.Provenance, responseBodies ...string) (string, traffic.TokenUsage) {
+	var model string
+	var tokens traffic.TokenUsage
+	for _, responseBody := range responseBodies {
+		if strings.TrimSpace(responseBody) == "" {
+			continue
+		}
+		extractedModel, extractedTokens := traffic.ExtractModelAndTokens(requestBody, responseBody, prov)
+		if strings.TrimSpace(model) == "" {
+			model = extractedModel
+		}
+		if tokens.IsZero() {
+			tokens = extractedTokens
+		}
+		if strings.TrimSpace(model) != "" && !tokens.IsZero() {
+			return model, tokens
+		}
+	}
+	if strings.TrimSpace(model) == "" {
+		model, _ = traffic.ExtractModelAndTokens(requestBody, "", prov)
+	}
+	return model, tokens
+}
+
 func trafficBodyForLog(body []byte, truncated bool) string {
 	if truncated {
-		return strings.TrimSpace(trafficCaptureTruncatedMarker)
+		marker := strings.TrimSpace(trafficCaptureTruncatedMarker)
+		if len(body) == 0 {
+			return marker
+		}
+		if bytes.Contains(body, []byte(marker)) {
+			return string(body)
+		}
+		return string(body) + trafficCaptureTruncatedMarker
 	}
 	return string(body)
 }
@@ -941,6 +1138,93 @@ func cloneTrafficHeader(header http.Header) http.Header {
 	return out
 }
 
+func applyLiveInterceptRequestModification(req *http.Request, modification traffic.LiveInterceptModification, body *[]byte, captured *bool, truncated *bool) bool {
+	if req == nil {
+		return false
+	}
+	changed := false
+	if modification.Headers != nil {
+		next := cloneTrafficHeader(http.Header(modification.Headers))
+		if !trafficHeadersEqual(req.Header, next) {
+			req.Header = next
+			changed = true
+		}
+	}
+	if modification.BodySet {
+		nextBody := []byte(modification.Body)
+		if body == nil || !bytes.Equal(*body, nextBody) {
+			changed = true
+		}
+		if body != nil {
+			*body = append((*body)[:0], nextBody...)
+		}
+		if captured != nil {
+			*captured = true
+		}
+		if truncated != nil {
+			*truncated = false
+		}
+		req.ContentLength = int64(len(nextBody))
+		req.Header.Del("Content-Length")
+		req.Body = io.NopCloser(bytes.NewReader(nextBody))
+	}
+	return changed
+}
+
+func applyLiveInterceptResponseModification(header http.Header, modification traffic.LiveInterceptModification, body *[]byte) bool {
+	changed := false
+	if modification.Headers != nil {
+		next := cloneTrafficHeader(http.Header(modification.Headers))
+		if !trafficHeadersEqual(header, next) {
+			replaceTrafficHeaders(header, next)
+			changed = true
+		}
+	}
+	if modification.BodySet {
+		nextBody := []byte(modification.Body)
+		if body == nil || !bytes.Equal(*body, nextBody) {
+			changed = true
+		}
+		if body != nil {
+			*body = append((*body)[:0], nextBody...)
+		}
+		if header != nil {
+			header.Del("Content-Length")
+		}
+	}
+	return changed
+}
+
+func replaceTrafficHeaders(dst http.Header, src http.Header) {
+	if dst == nil {
+		return
+	}
+	for key := range dst {
+		delete(dst, key)
+	}
+	for key, values := range src {
+		dst[key] = append([]string(nil), values...)
+	}
+}
+
+func trafficHeadersEqual(a http.Header, b http.Header) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, valuesA := range a {
+		valuesB, ok := b[key]
+		if !ok || len(valuesA) != len(valuesB) {
+			return false
+		}
+		for i := range valuesA {
+			if valuesA[i] != valuesB[i] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 const maxBufferedResponseBytes = 8 << 20 // 8 MiB
 const trafficCaptureTruncatedMarker = "\n[TRUNCATED: traffic capture limit exceeded]"
 
@@ -964,6 +1248,7 @@ type trafficResponseWriter struct {
 	path                     string
 	method                   string
 	provider                 string
+	providerCandidates       []string
 	intercept                bool
 	detect                   bool
 	requestDigest            string
@@ -1016,7 +1301,7 @@ func (w *trafficResponseWriter) detectStreaming() {
 		return
 	}
 	w.streamGuardPrebuffer = w.guardStreamPrebufferEnabled()
-	if w.relayFailClosedEnabled() || w.streamGuardPrebuffer {
+	if w.relayFailClosedEnabled() || w.streamGuardPrebuffer || w.liveResponsePrebufferEnabled() {
 		w.streamPrebuffer = true
 	}
 }
@@ -1191,6 +1476,52 @@ func (w *trafficResponseWriter) upstreamRawResponseDigest() string {
 	return provenance.UpstreamRawResponseDigestFromValue(value)
 }
 
+func (w *trafficResponseWriter) upstreamResponseBody() ([]byte, bool) {
+	if w == nil || w.ginCtx == nil {
+		return nil, false
+	}
+	value, ok := w.ginCtx.Get(provenance.UpstreamResponseDigestGinKey)
+	if !ok {
+		if w.ginCtx.Request != nil {
+			return provenance.UpstreamResponseBodyFromContext(w.ginCtx.Request.Context())
+		}
+		return nil, false
+	}
+	return provenance.UpstreamResponseBodyFromValue(value)
+}
+
+func (w *trafficResponseWriter) upstreamRawResponseBody() ([]byte, bool) {
+	if w == nil || w.ginCtx == nil {
+		return nil, false
+	}
+	value, ok := w.ginCtx.Get(provenance.UpstreamRawResponseDigestGinKey)
+	if !ok {
+		if w.ginCtx.Request != nil {
+			return provenance.UpstreamRawResponseBodyFromContext(w.ginCtx.Request.Context())
+		}
+		return nil, false
+	}
+	return provenance.UpstreamRawResponseBodyFromValue(value)
+}
+
+func (w *trafficResponseWriter) upstreamResponseHeaders() http.Header {
+	if w == nil || w.ginCtx == nil {
+		return nil
+	}
+	if value, ok := w.ginCtx.Get(logging.ResponseHeadersGinKey); ok {
+		if headers, okHeaders := value.(http.Header); okHeaders {
+			return cloneTrafficHeader(headers)
+		}
+		if headers, okHeaders := value.(map[string][]string); okHeaders {
+			return cloneTrafficHeader(http.Header(headers))
+		}
+	}
+	if w.ginCtx.Request != nil {
+		return logging.GetResponseHeaders(w.ginCtx.Request.Context())
+	}
+	return nil
+}
+
 // scanStreamChunk runs response-phase detection over a sliding window built from
 // the tail of prior streamed output plus the current chunk, so a trigger phrase
 // split across SSE chunk boundaries is still matched. Findings are de-duplicated
@@ -1256,6 +1587,11 @@ func (w *trafficResponseWriter) currentProvider() string {
 	}
 	if provider := strings.TrimSpace(w.provider); provider != "" {
 		return provider
+	}
+	for _, provider := range w.providerCandidates {
+		if provider = strings.TrimSpace(provider); provider != "" {
+			return provider
+		}
 	}
 	return ""
 }
@@ -1341,6 +1677,13 @@ func (w *trafficResponseWriter) guardStreamPrebufferEnabled() bool {
 	return w.mgr.GuardStreamPrebufferEnabled(w.path)
 }
 
+func (w *trafficResponseWriter) liveResponsePrebufferEnabled() bool {
+	if w == nil || w.mgr == nil {
+		return false
+	}
+	return w.mgr.ShouldLiveInterceptResponse(w.liveResponseProvider())
+}
+
 func (w *trafficResponseWriter) publishProvenanceFindings(result provenance.Result, streaming bool, enforceable bool) {
 	if !w.detect {
 		return
@@ -1357,6 +1700,77 @@ func (w *trafficResponseWriter) publishProvenanceFindings(result provenance.Resu
 		RelayRequired: relayOpts.Required,
 	})
 	w.findings = append(w.findings, provenanceFindings...)
+}
+
+func (w *trafficResponseWriter) waitLiveResponse(eventBody []byte, streaming bool, prov *traffic.Provenance) traffic.LiveInterceptResult {
+	if w == nil || w.mgr == nil {
+		return traffic.LiveInterceptResult{Decision: traffic.LiveInterceptDecisionAccept}
+	}
+	provider := w.liveResponseProvider()
+	if !w.mgr.ShouldLiveInterceptResponse(provider) {
+		return traffic.LiveInterceptResult{Decision: traffic.LiveInterceptDecisionAccept}
+	}
+	upstreamBody, upstreamBodyTruncated := w.upstreamResponseBody()
+	upstreamRawBody, upstreamRawBodyTruncated := w.upstreamRawResponseBody()
+	upstreamHeaders := w.upstreamResponseHeaders()
+	if len(upstreamBody) == 0 && !upstreamBodyTruncated && w.upstreamResponseDigest() == "" {
+		upstreamBody = append([]byte(nil), eventBody...)
+		upstreamHeaders = cloneTrafficHeader(w.ResponseWriter.Header())
+	}
+	model, tokens := extractTrafficDisplayMetadata(string(w.requestBody), prov,
+		trafficBodyForLog(upstreamBody, upstreamBodyTruncated),
+		trafficBodyForLog(upstreamRawBody, upstreamRawBodyTruncated),
+		string(eventBody),
+	)
+	entry := &traffic.Entry{
+		Timestamp:                 time.Now().UnixMilli(),
+		Method:                    w.method,
+		Path:                      w.path,
+		Provider:                  provider,
+		Model:                     model,
+		Status:                    w.effectiveStatus(),
+		Tokens:                    tokens,
+		ReqHeaders:                traffic.HeaderMap(cloneTrafficHeader(w.requestHeader)),
+		ReqBody:                   trafficBodyForLog(w.requestBody, false),
+		ReqBodyHash:               w.requestDigest,
+		RespHeaders:               traffic.HeaderMap(cloneTrafficHeader(w.ResponseWriter.Header())),
+		RespBody:                  string(eventBody),
+		RespBodyHash:              provenance.BodyDigest(eventBody),
+		UpstreamRespHeaders:       traffic.HeaderMap(upstreamHeaders),
+		UpstreamRespBody:          trafficBodyForLog(upstreamBody, upstreamBodyTruncated),
+		UpstreamRespBodyHash:      firstNonEmptyString(w.upstreamResponseDigest(), provenance.BodyDigest(upstreamBody)),
+		UpstreamRespBodyTruncated: upstreamBodyTruncated,
+		UpstreamRawRespBody:       trafficBodyForLog(upstreamRawBody, upstreamRawBodyTruncated),
+		UpstreamRawRespBodyHash:   w.upstreamRawResponseDigest(),
+		UpstreamRawRespTruncated:  upstreamRawBodyTruncated,
+		Streaming:                 streaming,
+		Provenance:                prov,
+		Findings:                  append([]traffic.Detection(nil), w.findings...),
+	}
+	return w.mgr.WaitLiveInterceptResult(w.context(), traffic.PhaseResponse, provider, entry)
+}
+
+func (w *trafficResponseWriter) liveResponseProvider() string {
+	if w == nil {
+		return ""
+	}
+	provider := w.currentProvider()
+	if w.mgr == nil {
+		return provider
+	}
+	if w.mgr.ShouldLiveInterceptResponse(provider) {
+		return provider
+	}
+	for _, candidate := range w.providerCandidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if w.mgr.ShouldLiveInterceptResponse(candidate) {
+			return candidate
+		}
+	}
+	return provider
 }
 
 func (w *trafficResponseWriter) runShadowReplayIfConfigured(result *provenance.Result, originalBody []byte, streaming bool) {
@@ -1650,6 +2064,28 @@ func (w *trafficResponseWriter) finalize() ([]byte, bool, *traffic.Provenance) {
 		body = finalBody
 		changed = true
 	}
+	provenanceSummary := trafficProvenanceFromResult(provenanceResult, w.requestDigest)
+	liveResult := w.waitLiveResponse(body, false, provenanceSummary)
+	switch liveResult.Decision {
+	case traffic.LiveInterceptDecisionAccept, traffic.LiveInterceptDecisionRelease:
+		if liveResult.Decision == traffic.LiveInterceptDecisionAccept {
+			if applyLiveInterceptResponseModification(w.ResponseWriter.Header(), liveResult.Modification, &body) {
+				changed = true
+			}
+		}
+	case traffic.LiveInterceptDecisionDiscard:
+		w.statusCode = http.StatusForbidden
+		w.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.ResponseWriter.Header().Set("X-Traffic-Live-Intercept", "discarded")
+		body = []byte(`{"error":{"message":"response discarded by live intercept","type":"traffic_live_intercept_discarded"}}`)
+		changed = true
+	default:
+		w.statusCode = http.StatusGatewayTimeout
+		w.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.ResponseWriter.Header().Set("X-Traffic-Live-Intercept", "timeout")
+		body = []byte(`{"error":{"message":"response timed out waiting for live intercept accept","type":"traffic_live_intercept_timeout"}}`)
+		changed = true
+	}
 	if changed {
 		w.ResponseWriter.Header().Del("Content-Length")
 	}
@@ -1662,7 +2098,7 @@ func (w *trafficResponseWriter) finalize() ([]byte, bool, *traffic.Provenance) {
 	}
 	var captured bytes.Buffer
 	writeTrafficCapture(&captured, body)
-	return captured.Bytes(), changed, trafficProvenanceFromResult(provenanceResult, w.requestDigest)
+	return captured.Bytes(), changed, provenanceSummary
 }
 
 func (w *trafficResponseWriter) finalizePrebufferedStream() ([]byte, bool, *traffic.Provenance) {
@@ -1729,6 +2165,30 @@ func (w *trafficResponseWriter) finalizePrebufferedStream() ([]byte, bool, *traf
 		w.ResponseWriter.Header().Del("Content-Length")
 		changed = true
 	}
+	provenanceSummary := trafficProvenanceFromResult(provenanceResult, w.requestDigest)
+	liveResult := w.waitLiveResponse(body, true, provenanceSummary)
+	switch liveResult.Decision {
+	case traffic.LiveInterceptDecisionAccept, traffic.LiveInterceptDecisionRelease:
+		if liveResult.Decision == traffic.LiveInterceptDecisionAccept {
+			if applyLiveInterceptResponseModification(w.ResponseWriter.Header(), liveResult.Modification, &finalBody) {
+				changed = true
+			}
+		}
+	case traffic.LiveInterceptDecisionDiscard:
+		w.statusCode = http.StatusForbidden
+		w.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.ResponseWriter.Header().Set("X-Traffic-Live-Intercept", "discarded")
+		w.ResponseWriter.Header().Del("Content-Length")
+		finalBody = []byte(`{"error":{"message":"response discarded by live intercept","type":"traffic_live_intercept_discarded"}}`)
+		changed = true
+	default:
+		w.statusCode = http.StatusGatewayTimeout
+		w.ResponseWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.ResponseWriter.Header().Set("X-Traffic-Live-Intercept", "timeout")
+		w.ResponseWriter.Header().Del("Content-Length")
+		finalBody = []byte(`{"error":{"message":"response timed out waiting for live intercept accept","type":"traffic_live_intercept_timeout"}}`)
+		changed = true
+	}
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		w.ResponseWriter.WriteHeader(w.effectiveStatus())
@@ -1742,7 +2202,7 @@ func (w *trafficResponseWriter) finalizePrebufferedStream() ([]byte, bool, *traf
 		}
 		writeTrafficCapture(&w.captured, finalBody[:n])
 	}
-	return w.captured.Bytes(), changed, trafficProvenanceFromResult(provenanceResult, w.requestDigest)
+	return w.captured.Bytes(), changed, provenanceSummary
 }
 
 func shouldFailClosedForRelay(result provenance.Result, failClosed bool, enforceable bool) bool {

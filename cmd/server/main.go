@@ -469,7 +469,7 @@ func main() {
 	managementasset.SetCurrentConfig(cfg)
 
 	// Register built-in access providers before constructing services.
-	configaccess.Register(&cfg.SDKConfig)
+	configaccess.RegisterFullConfig(cfg)
 
 	// In cloud deploy mode without config file, just wait for shutdown signals.
 	if isCloudDeploy && !configFileExists {

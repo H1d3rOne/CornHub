@@ -71,6 +71,41 @@ func TestShouldSkipMethodForRequestLogging(t *testing.T) {
 	}
 }
 
+func TestShouldLogRequestProviderRoutesOnly(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "admin page", path: "/admin", want: false},
+		{name: "dashboard page", path: "/dashboard", want: false},
+		{name: "ui page", path: "/ui", want: false},
+		{name: "management html", path: "/management.html", want: false},
+		{name: "management route", path: "/management", want: false},
+		{name: "management api", path: "/v0/management/traffic", want: false},
+		{name: "health", path: "/healthz", want: false},
+		{name: "keep alive", path: "/keep-alive", want: false},
+		{name: "gateway root", path: "/", want: false},
+		{name: "local api", path: "/api/logs", want: false},
+		{name: "model list", path: "/v1/models", want: false},
+		{name: "gemini model list", path: "/v1beta/models", want: false},
+		{name: "openai chat", path: "/v1/chat/completions", want: true},
+		{name: "openai responses", path: "/v1/responses", want: true},
+		{name: "claude messages", path: "/v1/messages", want: true},
+		{name: "gemini generate", path: "/v1beta/models/gemini-pro:generateContent", want: true},
+		{name: "codex direct", path: "/backend-api/codex/responses", want: true},
+		{name: "amp provider", path: "/api/provider/openai/v1/chat/completions", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldLogRequest(tc.path); got != tc.want {
+				t.Fatalf("shouldLogRequest(%q) = %t, want %t", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestShouldCaptureRequestBody(t *testing.T) {
 	tests := []struct {
 		name          string

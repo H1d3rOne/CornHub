@@ -201,12 +201,18 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	// Only include it if the client explicitly provides it.
 	key := ""
 	requestPath := ""
+	var accessMetadata any
 	if ctx != nil {
-		if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil && ginCtx.Request != nil {
-			key = strings.TrimSpace(ginCtx.GetHeader("Idempotency-Key"))
-			requestPath = strings.TrimSpace(ginCtx.FullPath())
-			if requestPath == "" && ginCtx.Request.URL != nil {
-				requestPath = strings.TrimSpace(ginCtx.Request.URL.Path)
+		if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
+			if ginCtx.Request != nil {
+				key = strings.TrimSpace(ginCtx.GetHeader("Idempotency-Key"))
+				requestPath = strings.TrimSpace(ginCtx.FullPath())
+				if requestPath == "" && ginCtx.Request.URL != nil {
+					requestPath = strings.TrimSpace(ginCtx.Request.URL.Path)
+				}
+			}
+			if raw, exists := ginCtx.Get("accessMetadata"); exists {
+				accessMetadata = raw
 			}
 		}
 	}
@@ -217,6 +223,9 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	}
 	if requestPath != "" {
 		meta[coreexecutor.RequestPathMetadataKey] = requestPath
+	}
+	if pinnedAuthID := accessMetadataString(accessMetadata, coreexecutor.PinnedAuthMetadataKey); pinnedAuthID != "" {
+		meta[coreexecutor.PinnedAuthMetadataKey] = pinnedAuthID
 	}
 	if pinnedAuthID := pinnedAuthIDFromContext(ctx); pinnedAuthID != "" {
 		meta[coreexecutor.PinnedAuthMetadataKey] = pinnedAuthID
@@ -231,6 +240,32 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 		meta[coreexecutor.DisallowFreeAuthMetadataKey] = true
 	}
 	return meta
+}
+
+func accessMetadataString(raw any, key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" || raw == nil {
+		return ""
+	}
+	switch value := raw.(type) {
+	case map[string]string:
+		return strings.TrimSpace(value[key])
+	case map[string]any:
+		return metadataStringValue(value[key])
+	default:
+		return ""
+	}
+}
+
+func metadataStringValue(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case []byte:
+		return strings.TrimSpace(string(value))
+	default:
+		return ""
+	}
 }
 
 func recordProvenanceRouteBinding(ctx context.Context, providers []string, requestedModel, resolvedModel string) {

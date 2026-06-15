@@ -69,6 +69,26 @@ func TestRawDigestReadCloserRecordsAndCloses(t *testing.T) {
 	}
 }
 
+func TestBodyRecorderKeepsBoundedUpstreamBody(t *testing.T) {
+	recorder := NewBodyRecorder(8)
+	ctx := WithUpstreamResponseDigestRecorder(context.Background(), recorder)
+
+	RecordUpstreamResponseBytes(ctx, []byte("hello"))
+	RecordUpstreamResponseBytes(ctx, []byte("-world"))
+
+	body, truncated := UpstreamResponseBodyFromContext(ctx)
+	if string(body) != "hello-wo" || !truncated {
+		t.Fatalf("body = %q truncated=%v, want bounded truncated body", string(body), truncated)
+	}
+	if got := UpstreamResponseDigestFromContext(ctx); got != BodyDigest([]byte("hello-world")) {
+		t.Fatalf("digest = %q, want full-body digest", got)
+	}
+	valueBody, valueTruncated := UpstreamResponseBodyFromValue(recorder)
+	if string(valueBody) != string(body) || valueTruncated != truncated {
+		t.Fatalf("value body = %q truncated=%v, want %q/%v", string(valueBody), valueTruncated, string(body), truncated)
+	}
+}
+
 type closeTracker struct {
 	io.Reader
 	close func()

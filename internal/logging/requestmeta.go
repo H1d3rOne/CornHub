@@ -7,6 +7,10 @@ import (
 	"sync/atomic"
 )
 
+// ResponseHeadersGinKey stores the latest upstream response headers on Gin
+// contexts for request-boundary consumers such as traffic logging.
+const ResponseHeadersGinKey = "logging.response_headers"
+
 type endpointKey struct{}
 type responseStatusKey struct{}
 type responseHeadersKey struct{}

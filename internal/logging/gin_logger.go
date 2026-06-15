@@ -8,25 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
-	"strings"
 	"time"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
 	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
-
-// aiAPIPrefixes defines path prefixes for AI API requests that should have request ID tracking.
-var aiAPIPrefixes = []string{
-	"/v1/chat/completions",
-	"/v1/completions",
-	"/v1/images",
-	"/v1/videos",
-	"/v1/messages",
-	"/v1/responses",
-	"/v1beta/models/",
-	"/api/provider/",
-}
 
 const (
 	skipGinLogKey  = "__gin_skip_request_logging__"
@@ -47,10 +35,11 @@ func GinLogrusLogger() gin.HandlerFunc {
 		start := time.Now()
 		path := c.Request.URL.Path
 		raw := util.MaskSensitiveQuery(c.Request.URL.RawQuery)
+		providerTraffic := isAIAPIPath(path)
 
-		// Only generate request ID for AI API paths
+		// Only generate request ID for provider traffic paths.
 		var requestID string
-		if isAIAPIPath(path) {
+		if providerTraffic {
 			requestID = GenerateRequestID()
 			SetGinRequestID(c, requestID)
 			ctx := WithRequestID(c.Request.Context(), requestID)
@@ -60,6 +49,9 @@ func GinLogrusLogger() gin.HandlerFunc {
 		c.Next()
 
 		if shouldSkipGinRequestLogging(c) {
+			return
+		}
+		if !providerTraffic {
 			return
 		}
 
@@ -103,14 +95,10 @@ func GinLogrusLogger() gin.HandlerFunc {
 	}
 }
 
-// isAIAPIPath checks if the given path is an AI API endpoint that should have request ID tracking.
+// isAIAPIPath checks whether path is provider traffic that should have request
+// ID tracking and access logging.
 func isAIAPIPath(path string) bool {
-	for _, prefix := range aiAPIPrefixes {
-		if strings.HasPrefix(path, prefix) {
-			return true
-		}
-	}
-	return false
+	return traffic.IsProviderTrafficPath(path)
 }
 
 // GinLogrusRecovery returns a Gin middleware handler that recovers from panics and logs

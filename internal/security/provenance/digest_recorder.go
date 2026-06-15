@@ -17,14 +17,28 @@ type upstreamRawResponseDigestRecorderKey struct{}
 
 // DigestRecorder keeps a thread-safe rolling SHA-256 digest for response bytes.
 type DigestRecorder struct {
-	mu     sync.Mutex
-	hash   hash.Hash
-	writes int64
+	mu         sync.Mutex
+	hash       hash.Hash
+	writes     int64
+	maxCapture int
+	captured   []byte
+	truncated  bool
 }
 
 // NewDigestRecorder creates a rolling digest recorder.
 func NewDigestRecorder() *DigestRecorder {
 	return &DigestRecorder{hash: sha256.New()}
+}
+
+// NewBodyRecorder creates a rolling digest recorder that also keeps a bounded
+// copy of the recorded bytes for traffic evidence. A non-positive maxBytes keeps
+// digest-only behavior.
+func NewBodyRecorder(maxBytes int) *DigestRecorder {
+	recorder := NewDigestRecorder()
+	if maxBytes > 0 {
+		recorder.maxCapture = maxBytes
+	}
+	return recorder
 }
 
 // Write records a byte slice into the rolling digest.
@@ -39,6 +53,20 @@ func (r *DigestRecorder) Write(data []byte) {
 	}
 	_, _ = r.hash.Write(data)
 	r.writes += int64(len(data))
+	if r.maxCapture <= 0 {
+		return
+	}
+	remaining := r.maxCapture - len(r.captured)
+	if remaining <= 0 {
+		r.truncated = true
+		return
+	}
+	if len(data) <= remaining {
+		r.captured = append(r.captured, data...)
+		return
+	}
+	r.captured = append(r.captured, data[:remaining]...)
+	r.truncated = true
 }
 
 // Digest returns the public digest for recorded bytes, or an empty string if no
@@ -53,6 +81,20 @@ func (r *DigestRecorder) Digest() string {
 		return ""
 	}
 	return "sha256:" + hex.EncodeToString(r.hash.Sum(nil))
+}
+
+// Body returns a bounded copy of the bytes recorded by a body-capable recorder
+// and whether bytes were truncated. Digest-only recorders return nil, false.
+func (r *DigestRecorder) Body() ([]byte, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.captured) == 0 {
+		return nil, r.truncated
+	}
+	return append([]byte(nil), r.captured...), r.truncated
 }
 
 // WithUpstreamResponseDigestRecorder attaches a recorder to an execution
@@ -189,6 +231,42 @@ func UpstreamRawResponseDigestFromValue(value any) string {
 		return recorder.Digest()
 	}
 	return ""
+}
+
+// UpstreamResponseBodyFromContext returns bounded executor-observed upstream
+// response bytes from the recorder attached to ctx, if body capture is enabled.
+func UpstreamResponseBodyFromContext(ctx context.Context) ([]byte, bool) {
+	if recorder := UpstreamResponseDigestRecorder(ctx); recorder != nil {
+		return recorder.Body()
+	}
+	return nil, false
+}
+
+// UpstreamRawResponseBodyFromContext returns bounded raw upstream transport
+// bytes from the recorder attached to ctx, if body capture is enabled.
+func UpstreamRawResponseBodyFromContext(ctx context.Context) ([]byte, bool) {
+	if recorder := UpstreamRawResponseDigestRecorder(ctx); recorder != nil {
+		return recorder.Body()
+	}
+	return nil, false
+}
+
+// UpstreamResponseBodyFromValue returns bounded executor-observed upstream
+// response bytes from an opaque recorder value.
+func UpstreamResponseBodyFromValue(value any) ([]byte, bool) {
+	if recorder := UpstreamResponseDigestRecorderFromValue(value); recorder != nil {
+		return recorder.Body()
+	}
+	return nil, false
+}
+
+// UpstreamRawResponseBodyFromValue returns bounded raw upstream transport bytes
+// from an opaque recorder value.
+func UpstreamRawResponseBodyFromValue(value any) ([]byte, bool) {
+	if recorder := UpstreamRawResponseDigestRecorderFromValue(value); recorder != nil {
+		return recorder.Body()
+	}
+	return nil, false
 }
 
 type upstreamRawDigestReader struct {

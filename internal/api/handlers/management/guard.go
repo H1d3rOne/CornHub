@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/internal/security/egress"
+	securitygeoip "github.com/H1d3rOne/CornHub/v7/internal/security/geoip"
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,18 +28,19 @@ type guardScanResponse struct {
 }
 
 type guardConnection struct {
-	Command     string `json:"command"`
-	PID         int    `json:"pid"`
-	User        string `json:"user"`
-	Protocol    string `json:"protocol"`
-	State       string `json:"state,omitempty"`
-	LocalAddr   string `json:"local_addr"`
-	LocalHost   string `json:"local_host"`
-	LocalPort   string `json:"local_port"`
-	RemoteAddr  string `json:"remote_addr,omitempty"`
-	RemoteHost  string `json:"remote_host,omitempty"`
-	RemotePort  string `json:"remote_port,omitempty"`
-	RemoteScope string `json:"remote_scope,omitempty"`
+	Command      string `json:"command"`
+	PID          int    `json:"pid"`
+	User         string `json:"user"`
+	Protocol     string `json:"protocol"`
+	State        string `json:"state,omitempty"`
+	LocalAddr    string `json:"local_addr"`
+	LocalHost    string `json:"local_host"`
+	LocalPort    string `json:"local_port"`
+	RemoteAddr   string `json:"remote_addr,omitempty"`
+	RemoteHost   string `json:"remote_host,omitempty"`
+	RemotePort   string `json:"remote_port,omitempty"`
+	RemoteScope  string `json:"remote_scope,omitempty"`
+	RemoteIPType string `json:"remote_ip_type,omitempty"`
 }
 
 type guardProviderHost struct {
@@ -149,6 +152,7 @@ func parseLsofGuardConnections(output string) []guardConnection {
 			conn.LocalHost, conn.LocalPort = splitHostPortLoose(conn.LocalAddr)
 			conn.RemoteHost, conn.RemotePort = splitHostPortLoose(conn.RemoteAddr)
 			conn.RemoteScope = guardHostScope(conn.RemoteHost)
+			conn.RemoteIPType = guardRemoteIPType(conn.RemoteHost)
 		} else {
 			conn.LocalAddr = name
 			conn.LocalHost, conn.LocalPort = splitHostPortLoose(conn.LocalAddr)
@@ -182,6 +186,7 @@ func parseNetstatGuardConnections(output string) []guardConnection {
 			conn.RemoteAddr = fields[4]
 			conn.RemoteHost, conn.RemotePort = splitHostPortLoose(conn.RemoteAddr)
 			conn.RemoteScope = guardHostScope(conn.RemoteHost)
+			conn.RemoteIPType = guardRemoteIPType(conn.RemoteHost)
 		}
 		conns = append(conns, conn)
 	}
@@ -250,18 +255,26 @@ func splitHostPortLoose(addr string) (string, string) {
 }
 
 func guardHostScope(host string) string {
-	host = strings.Trim(host, "[]")
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" || host == "*" || host == "*.*" {
+		return egress.IPClassUnknown
+	}
 	ip := net.ParseIP(host)
 	if ip == nil {
 		return "domain"
 	}
-	if ip.IsLoopback() {
-		return "loopback"
+	if ip.IsUnspecified() {
+		return egress.IPClassPrivate
 	}
-	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-		return "private"
+	class := egress.ClassifyIP(host)
+	if class == egress.IPClassLinkLocal || class == egress.IPClassMulticast {
+		return egress.IPClassPrivate
 	}
-	return "public"
+	return class
+}
+
+func guardRemoteIPType(host string) string {
+	return securitygeoip.ClassifyRemoteIPType(host)
 }
 
 func sortGuardConnections(conns []guardConnection) {

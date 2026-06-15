@@ -128,7 +128,6 @@ func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 			id, _ := idGen.Next("gemini:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		entry.APIKey = redactedSecret(entry.APIKey)
 		entry.BaseURL = redact.URLQuery(entry.BaseURL)
 		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
 		entry.Headers = redact.HeaderMap(entry.Headers)
@@ -163,7 +162,6 @@ func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
 			id, _ := idGen.Next("claude:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		entry.APIKey = redactedSecret(entry.APIKey)
 		entry.BaseURL = redact.URLQuery(entry.BaseURL)
 		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
 		entry.Headers = redact.HeaderMap(entry.Headers)
@@ -198,7 +196,6 @@ func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
 			id, _ := idGen.Next("codex:apikey", key, entry.BaseURL)
 			authIndex = liveIndexByID[id]
 		}
-		entry.APIKey = redactedSecret(entry.APIKey)
 		entry.BaseURL = redact.URLQuery(entry.BaseURL)
 		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
 		entry.Headers = redact.HeaderMap(entry.Headers)
@@ -230,7 +227,6 @@ func (h *Handler) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex
 		rawAPIKey := entry.APIKey
 		id, _ := idGen.Next("vertex:apikey", entry.APIKey, entry.BaseURL, entry.ProxyURL)
 		authIndex := liveIndexByID[id]
-		entry.APIKey = redactedSecret(entry.APIKey)
 		entry.BaseURL = redact.URLQuery(entry.BaseURL)
 		entry.ProxyURL = redact.URLQuery(entry.ProxyURL)
 		entry.Headers = redact.HeaderMap(entry.Headers)
@@ -285,7 +281,6 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 				apiKeyEntry := entry.APIKeyEntries[j]
 				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
 				rawAPIKey := apiKeyEntry.APIKey
-				apiKeyEntry.APIKey = redactedSecret(apiKeyEntry.APIKey)
 				apiKeyEntry.ProxyURL = redact.URLQuery(apiKeyEntry.ProxyURL)
 				response.APIKeyEntries[j] = openAICompatibilityAPIKeyWithAuthIndex{
 					OpenAICompatibilityAPIKey: apiKeyEntry,
@@ -326,7 +321,7 @@ func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
 			Name:              entry.Name,
 			Type:              entry.Type,
 			BaseURL:           redact.URLQuery(entry.BaseURL),
-			APIKey:            redactedSecret(entry.APIKey),
+			APIKey:            entry.APIKey,
 			APIKeyFingerprint: secretFingerprint(entry.APIKey),
 			Priority:          entry.Priority,
 			Disabled:          entry.Disabled,
@@ -346,7 +341,6 @@ func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
 				apiKeyEntry := entry.APIKeyEntries[j]
 				id, _ := idGen.Next(idKind, apiKeyEntry.APIKey, entry.BaseURL, apiKeyEntry.ProxyURL)
 				rawAPIKey := apiKeyEntry.APIKey
-				apiKeyEntry.APIKey = redactedSecret(apiKeyEntry.APIKey)
 				apiKeyEntry.ProxyURL = redact.URLQuery(apiKeyEntry.ProxyURL)
 				response.APIKeyEntries[j] = providerAPIKeyWithAuthIndex{
 					ProviderAPIKey:    apiKeyEntry,

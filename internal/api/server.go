@@ -299,6 +299,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		MaxEntries:        cfg.Traffic.MaxEntries,
 		PersistToDisk:     cfg.Traffic.PersistToDisk,
 		Rules:             cfg.Traffic.Rules,
+		LiveIntercept:     cfg.Traffic.LiveIntercept,
 		SecurityMode:      cfg.Security.Mode,
 		RelayVerification: relayVerificationConfig(cfg),
 		ShadowReplay:      shadowReplayConfig(cfg),
@@ -543,9 +544,11 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/proxy-pool", s.mgmt.GetProxyPool)
 		mgmt.PUT("/proxy-pool", s.mgmt.PutProxyPool)
 		mgmt.PATCH("/proxy-pool", s.mgmt.PatchProxyPool)
+		mgmt.POST("/proxy-pool/test", s.mgmt.TestProxyPool)
 		mgmt.DELETE("/proxy-pool", s.mgmt.DeleteProxyPool)
 
 		mgmt.POST("/api-call", s.mgmt.APICall)
+		mgmt.GET("/local-config-status", s.mgmt.GetLocalConfigStatus)
 		mgmt.POST("/sync-local-config", s.mgmt.SyncLocalConfig)
 
 		security := mgmt.Group("/security")
@@ -613,6 +616,12 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PATCH("/traffic-enabled", s.mgmt.PutTrafficEnabled)
 		mgmt.GET("/traffic-rules", s.mgmt.GetTrafficRules)
 		mgmt.PUT("/traffic-rules", s.mgmt.PutTrafficRules)
+		mgmt.GET("/traffic-live-intercept", s.mgmt.GetTrafficLiveIntercept)
+		mgmt.PUT("/traffic-live-intercept", s.mgmt.PutTrafficLiveIntercept)
+		mgmt.PATCH("/traffic-live-intercept", s.mgmt.PutTrafficLiveIntercept)
+		mgmt.GET("/traffic-live-intercept/events", s.mgmt.GetTrafficLiveInterceptEvents)
+		mgmt.POST("/traffic-live-intercept/events/:id/accept", s.mgmt.PostTrafficLiveInterceptAccept)
+		mgmt.POST("/traffic-live-intercept/events/:id/discard", s.mgmt.PostTrafficLiveInterceptDiscard)
 		mgmt.GET("/traffic", s.mgmt.GetTraffic)
 		mgmt.DELETE("/traffic", s.mgmt.DeleteTraffic)
 		mgmt.GET("/traffic/:id", s.mgmt.GetTrafficByID)
@@ -1436,6 +1445,7 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 			MaxEntries:        cfg.Traffic.MaxEntries,
 			PersistToDisk:     cfg.Traffic.PersistToDisk,
 			Rules:             cfg.Traffic.Rules,
+			LiveIntercept:     cfg.Traffic.LiveIntercept,
 			SecurityMode:      cfg.Security.Mode,
 			RelayVerification: relayVerificationConfig(cfg),
 			ShadowReplay:      shadowReplayConfig(cfg),

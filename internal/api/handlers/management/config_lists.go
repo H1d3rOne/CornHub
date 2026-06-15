@@ -1,12 +1,17 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/H1d3rOne/CornHub/v7/internal/config"
+	"github.com/H1d3rOne/CornHub/v7/sdk/proxyutil"
 	"github.com/gin-gonic/gin"
 )
 
@@ -108,7 +113,7 @@ func (h *Handler) deleteFromStringList(c *gin.Context, target *[]string, after f
 // api-keys
 func (h *Handler) GetAPIKeys(c *gin.Context) {
 	c.JSON(200, gin.H{
-		"api-keys":             redactedSecretList(h.cfg.APIKeys),
+		"api-keys":             append([]string(nil), h.cfg.APIKeys...),
 		"api-key-fingerprints": secretFingerprints(h.cfg.APIKeys),
 	})
 }
@@ -829,6 +834,7 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	type proxyPatch struct {
 		Name        *string `json:"name"`
 		URL         *string `json:"url"`
+		Enabled     *bool   `json:"enabled"`
 		Description *string `json:"description"`
 	}
 	var body struct {
@@ -866,6 +872,10 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	if body.Value.URL != nil {
 		entry.URL = strings.TrimSpace(*body.Value.URL)
 	}
+	if body.Value.Enabled != nil {
+		enabled := *body.Value.Enabled
+		entry.Enabled = &enabled
+	}
 	if body.Value.Description != nil {
 		entry.Description = strings.TrimSpace(*body.Value.Description)
 	}
@@ -881,6 +891,124 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	}
 	h.cfg.SanitizeProxyPool()
 	h.persistLocked(c)
+}
+
+func (h *Handler) TestProxyPool(c *gin.Context) {
+	var body struct {
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		TestURL string `json:"test_url"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	proxyURL := strings.TrimSpace(body.URL)
+	if strings.TrimSpace(body.Name) != "" {
+		if h == nil || h.cfg == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+			return
+		}
+		h.mu.Lock()
+		for i := range h.cfg.ProxyPool {
+			entry := h.cfg.ProxyPool[i]
+			if strings.EqualFold(strings.TrimSpace(entry.Name), strings.TrimSpace(body.Name)) {
+				proxyURL = strings.TrimSpace(entry.URL)
+				break
+			}
+		}
+		h.mu.Unlock()
+		if proxyURL == "" {
+			c.JSON(http.StatusNotFound, gin.H{"error": "proxy not found"})
+			return
+		}
+	}
+	normalized, errNormalize := normalizeProxyPoolEntries([]config.ProxyPoolEntry{{Name: "test", URL: proxyURL}})
+	if errNormalize != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
+		return
+	}
+	proxyURL = normalized[0].URL
+	targetURL := strings.TrimSpace(body.TestURL)
+	if targetURL == "" {
+		targetURL = "https://example.com/"
+	}
+	parsedTarget, errParseTarget := url.Parse(targetURL)
+	if errParseTarget != nil || parsedTarget.Scheme == "" || parsedTarget.Host == "" || (parsedTarget.Scheme != "http" && parsedTarget.Scheme != "https") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "test_url must be http or https"})
+		return
+	}
+	transport, _, errTransport := proxyutil.BuildHTTPTransport(proxyURL)
+	if errTransport != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"ok":    false,
+			"proxy": proxyutil.Redact(proxyURL),
+			"error": proxyPoolTestError(errTransport, proxyURL),
+		})
+		return
+	}
+	var roundTripper http.RoundTripper = transport
+	if roundTripper == nil {
+		roundTripper = http.DefaultTransport
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	req, errRequest := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if errRequest != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid test_url"})
+		return
+	}
+	start := time.Now()
+	resp, errDo := (&http.Client{Transport: roundTripper}).Do(req)
+	durationMs := time.Since(start).Milliseconds()
+	if errDo != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"ok":          false,
+			"proxy":       proxyutil.Redact(proxyURL),
+			"target":      redactProxyTestTarget(targetURL),
+			"duration_ms": durationMs,
+			"error":       proxyPoolTestError(errDo, proxyURL),
+		})
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	if errClose := resp.Body.Close(); errClose != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"ok":          false,
+			"proxy":       proxyutil.Redact(proxyURL),
+			"target":      redactProxyTestTarget(targetURL),
+			"status_code": resp.StatusCode,
+			"duration_ms": durationMs,
+			"error":       errClose.Error(),
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":          true,
+		"proxy":       proxyutil.Redact(proxyURL),
+		"target":      redactProxyTestTarget(targetURL),
+		"status_code": resp.StatusCode,
+		"duration_ms": durationMs,
+	})
+}
+
+func proxyPoolTestError(err error, proxyURL string) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if proxyURL != "" {
+		msg = strings.ReplaceAll(msg, proxyURL, proxyutil.Redact(proxyURL))
+	}
+	return msg
+}
+
+func redactProxyTestTarget(raw string) string {
+	parsedURL, errParse := url.Parse(strings.TrimSpace(raw))
+	if errParse != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: parsedURL.Scheme, Host: parsedURL.Host, Path: parsedURL.Path}).String()
 }
 
 func (h *Handler) DeleteProxyPool(c *gin.Context) {

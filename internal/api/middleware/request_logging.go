@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/H1d3rOne/CornHub/v7/internal/logging"
+	"github.com/H1d3rOne/CornHub/v7/internal/traffic"
 	"github.com/H1d3rOne/CornHub/v7/internal/util"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -224,17 +225,9 @@ func decodeCapturedZstdRequestBody(raw []byte) ([]byte, error) {
 	return decoded, nil
 }
 
-// shouldLogRequest determines whether the request should be logged.
-// It skips management endpoints to avoid leaking secrets but allows
-// all other routes, including module-provided ones, to honor request-log.
+// shouldLogRequest determines whether the request should be logged. Request
+// logs are provider traffic only; gateway pages, management APIs, health checks,
+// and other local control-plane routes must stay out of request logs.
 func shouldLogRequest(path string) bool {
-	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/management") {
-		return false
-	}
-
-	if strings.HasPrefix(path, "/api") {
-		return strings.HasPrefix(path, "/api/provider")
-	}
-
-	return true
+	return traffic.IsProviderTrafficPath(path)
 }

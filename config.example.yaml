@@ -130,6 +130,12 @@ traffic:
                        #   body-replace: '"model":"y"'
                        #   set-headers: {X-Foo: bar}
                        #   remove-headers: [X-Bar]
+  live-intercept:      # Operator-controlled live hold/release queue.
+    enabled: false     # When true, matching calls wait until accepted in Traffic > Live Intercept.
+    providers: []      # Empty or ["*"] = all providers; otherwise provider names to hold.
+    intercept-request: true
+    intercept-response: true
+    timeout-seconds: 60 # Unaccepted events fail closed with 504 after this many seconds.
   detection:           # Guard prompt/context-injection detection (Guard panel).
     enabled: false     # Real-time scanning of intercepted bodies. Request-phase
                        # scans only POST/PUT/PATCH; response-phase scans any method.

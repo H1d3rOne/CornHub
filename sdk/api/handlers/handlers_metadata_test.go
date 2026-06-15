@@ -22,6 +22,33 @@ func TestRequestExecutionMetadataIncludesExecutionSessionWithoutIdempotencyKey(t
 	}
 }
 
+func TestRequestExecutionMetadataIncludesPinnedAuthFromAccessMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	ginCtx.Set("accessMetadata", map[string]string{coreexecutor.PinnedAuthMetadataKey: "auth-1"})
+	ctx := context.WithValue(context.Background(), "gin", ginCtx)
+
+	meta := requestExecutionMetadata(ctx)
+	if got := meta[coreexecutor.PinnedAuthMetadataKey]; got != "auth-1" {
+		t.Fatalf("PinnedAuthMetadataKey = %v, want %q", got, "auth-1")
+	}
+}
+
+func TestRequestExecutionMetadataContextPinnedAuthOverridesAccessMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	ginCtx.Set("accessMetadata", map[string]string{coreexecutor.PinnedAuthMetadataKey: "auth-from-access"})
+	ctx := context.WithValue(context.Background(), "gin", ginCtx)
+	ctx = WithPinnedAuthID(ctx, "auth-from-context")
+
+	meta := requestExecutionMetadata(ctx)
+	if got := meta[coreexecutor.PinnedAuthMetadataKey]; got != "auth-from-context" {
+		t.Fatalf("PinnedAuthMetadataKey = %v, want %q", got, "auth-from-context")
+	}
+}
+
 func TestSetReasoningEffortMetadataUsesSuffixOverBody(t *testing.T) {
 	meta := make(map[string]any)
 

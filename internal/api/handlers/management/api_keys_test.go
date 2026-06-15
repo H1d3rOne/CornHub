@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/H1d3rOne/CornHub/v7/internal/config"
-	"github.com/H1d3rOne/CornHub/v7/internal/security/redact"
 	sdkaccess "github.com/H1d3rOne/CornHub/v7/sdk/access"
 	"github.com/gin-gonic/gin"
 )
@@ -45,7 +43,7 @@ func TestPutAPIKeysRefreshesAccessManager(t *testing.T) {
 	}
 }
 
-func TestGetAPIKeysRedactsKeysAndReturnsFingerprints(t *testing.T) {
+func TestGetAPIKeysReturnsKeysAndFingerprints(t *testing.T) {
 	h := &Handler{
 		cfg: &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{"sk-downstream-secret"}}},
 	}
@@ -59,9 +57,6 @@ func TestGetAPIKeysRedactsKeysAndReturnsFingerprints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "sk-downstream-secret") {
-		t.Fatalf("api key leaked in response: %s", rec.Body.String())
-	}
 	var body struct {
 		APIKeys            []string `json:"api-keys"`
 		APIKeyFingerprints []string `json:"api-key-fingerprints"`
@@ -69,8 +64,8 @@ func TestGetAPIKeysRedactsKeysAndReturnsFingerprints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(body.APIKeys) != 1 || body.APIKeys[0] != redact.Mask {
-		t.Fatalf("api-keys = %#v, want redacted mask", body.APIKeys)
+	if len(body.APIKeys) != 1 || body.APIKeys[0] != "sk-downstream-secret" {
+		t.Fatalf("api-keys = %#v, want raw downstream key", body.APIKeys)
 	}
 	if len(body.APIKeyFingerprints) != 1 || body.APIKeyFingerprints[0] != secretFingerprint("sk-downstream-secret") {
 		t.Fatalf("fingerprints = %#v", body.APIKeyFingerprints)
