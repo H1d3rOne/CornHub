@@ -7,12 +7,13 @@ import (
 )
 
 const (
-	ProviderProtocolOpenAICompatible = "openai-compatible"
+	ProviderProtocolOpenAICompatible    = "openai-compatible"
+	ProviderProtocolAnthropicCompatible = "anthropic-compatible"
 )
 
-// Provider defines a config-driven upstream provider. The initial generic
-// implementation targets OpenAI-compatible upstream APIs because they can be
-// translated from every supported client-facing endpoint.
+// Provider defines a config-driven upstream provider using the unified
+// compatibility format shared by OpenAI-compatible and Anthropic-compatible
+// upstream APIs.
 type Provider struct {
 	Name    string `yaml:"name" json:"name"`
 	Type    string `yaml:"type,omitempty" json:"type,omitempty"`
@@ -70,7 +71,7 @@ func (cfg *Config) SanitizeProviders() {
 				ProxyURL: entry.ProxyURL,
 			}}
 		}
-		if entry.Name == "" || entry.BaseURL == "" || !providerTypeIsOpenAICompatible(entry.Type) {
+		if entry.Name == "" || entry.BaseURL == "" || !providerTypeIsSupported(entry.Type) {
 			continue
 		}
 		entry.Models = normalizeProviderModels(entry.Models)
@@ -83,6 +84,8 @@ func normalizeProviderType(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "openai", "openai-compatible", "openai_compatible", "openai-compatibility", "openai_compatibility":
 		return ProviderProtocolOpenAICompatible
+	case "anthropic", "anthropic-compatible", "anthropic_compatible", "claude", "claude-compatible", "claude_compatible":
+		return ProviderProtocolAnthropicCompatible
 	default:
 		return strings.ToLower(strings.TrimSpace(value))
 	}
@@ -90,6 +93,19 @@ func normalizeProviderType(value string) string {
 
 func providerTypeIsOpenAICompatible(value string) bool {
 	return normalizeProviderType(value) == ProviderProtocolOpenAICompatible
+}
+
+func providerTypeIsAnthropicCompatible(value string) bool {
+	return normalizeProviderType(value) == ProviderProtocolAnthropicCompatible
+}
+
+func providerTypeIsSupported(value string) bool {
+	switch normalizeProviderType(value) {
+	case ProviderProtocolOpenAICompatible, ProviderProtocolAnthropicCompatible:
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeProviderAPIKeys(entries []ProviderAPIKey) []ProviderAPIKey {
@@ -141,7 +157,23 @@ func (cfg *Config) OpenAICompatibleProviders() []OpenAICompatibility {
 	out := make([]OpenAICompatibility, 0, len(cfg.OpenAICompatibility)+len(cfg.Providers))
 	out = append(out, cfg.OpenAICompatibility...)
 	for i := range cfg.Providers {
-		if compat, ok := cfg.Providers[i].openAICompatibility(); ok {
+		if compat, ok := cfg.Providers[i].compatibleConfig(ProviderProtocolOpenAICompatible); ok {
+			out = append(out, compat)
+		}
+	}
+	return out
+}
+
+// AnthropicCompatibleProviders returns generic providers that use an
+// Anthropic-compatible upstream protocol while keeping the same unified provider
+// config shape used by OpenAI-compatible providers.
+func (cfg *Config) AnthropicCompatibleProviders() []OpenAICompatibility {
+	if cfg == nil {
+		return nil
+	}
+	out := make([]OpenAICompatibility, 0, len(cfg.Providers))
+	for i := range cfg.Providers {
+		if compat, ok := cfg.Providers[i].compatibleConfig(ProviderProtocolAnthropicCompatible); ok {
 			out = append(out, compat)
 		}
 	}
@@ -149,7 +181,15 @@ func (cfg *Config) OpenAICompatibleProviders() []OpenAICompatibility {
 }
 
 func (p Provider) openAICompatibility() (OpenAICompatibility, bool) {
-	if p.Disabled || !providerTypeIsOpenAICompatible(p.Type) {
+	return p.compatibleConfig(ProviderProtocolOpenAICompatible)
+}
+
+func (p Provider) compatibleConfig(protocol string) (OpenAICompatibility, bool) {
+	protocol = normalizeProviderType(protocol)
+	if protocol == "" {
+		protocol = ProviderProtocolOpenAICompatible
+	}
+	if p.Disabled || normalizeProviderType(p.Type) != protocol {
 		return OpenAICompatibility{}, false
 	}
 	name := strings.TrimSpace(p.Name)

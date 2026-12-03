@@ -312,10 +312,14 @@ func (h *Handler) providersWithAuthIndex() []providerWithAuthIndex {
 	for i := range normalized {
 		entry := normalized[i]
 		providerName := strings.ToLower(strings.TrimSpace(entry.Name))
-		if providerName == "" {
-			providerName = "openai-compatibility"
+		idKindPrefix := "openai-compatibility"
+		if strings.EqualFold(strings.TrimSpace(entry.Type), config.ProviderProtocolAnthropicCompatible) {
+			idKindPrefix = "anthropic-compatibility"
 		}
-		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
+		if providerName == "" {
+			providerName = idKindPrefix
+		}
+		idKind := fmt.Sprintf("%s:%s", idKindPrefix, providerName)
 
 		response := providerWithAuthIndex{
 			Name:              entry.Name,

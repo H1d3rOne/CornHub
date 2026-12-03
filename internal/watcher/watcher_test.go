@@ -86,11 +86,19 @@ func TestBuildAPIKeyClientsCountsProviders(t *testing.T) {
 					{APIKey: "ignored"},
 				},
 			},
+			{
+				Name:    "mimo",
+				Type:    config.ProviderProtocolAnthropicCompatible,
+				BaseURL: "https://mimo.example/v1",
+				APIKeyEntries: []config.ProviderAPIKey{
+					{APIKey: "a1"},
+				},
+			},
 		},
 	}
 
 	gemini, vertex, claude, codex, compat := BuildAPIKeyClients(cfg)
-	if gemini != 2 || vertex != 1 || claude != 1 || codex != 2 || compat != 4 {
+	if gemini != 2 || vertex != 1 || claude != 1 || codex != 2 || compat != 5 {
 		t.Fatalf("unexpected counts: %d %d %d %d %d", gemini, vertex, claude, codex, compat)
 	}
 }

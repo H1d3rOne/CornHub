@@ -36,7 +36,9 @@ type OpenAICompatibilityModel = internalconfig.OpenAICompatibilityModel
 type TLS = internalconfig.TLSConfig
 
 const (
-	DefaultPanelGitHubRepository = internalconfig.DefaultPanelGitHubRepository
+	DefaultPanelGitHubRepository        = internalconfig.DefaultPanelGitHubRepository
+	ProviderProtocolOpenAICompatible    = internalconfig.ProviderProtocolOpenAICompatible
+	ProviderProtocolAnthropicCompatible = internalconfig.ProviderProtocolAnthropicCompatible
 )
 
 func LoadConfig(configFile string) (*Config, error) { return internalconfig.LoadConfig(configFile) }

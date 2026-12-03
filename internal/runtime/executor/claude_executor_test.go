@@ -2261,3 +2261,55 @@ func TestRestoreClaudeOAuthToolNamesFromStreamLine_MixedCaseWithPrefix(t *testin
 		t.Fatalf("Glob should be restored to glob, got: %s", string(out))
 	}
 }
+
+func TestAnthropicCompatExecutorUsesMessagesEndpoint(t *testing.T) {
+	var gotPath string
+	var gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		if r.Method != http.MethodPost {
+			t.Fatalf("method = %s, want POST", r.Method)
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test" {
+			t.Fatalf("Authorization = %q, want bearer token", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer server.Close()
+
+	exec := NewAnthropicCompatExecutor("mimo", &config.Config{})
+	auth := &cornhubauth.Auth{
+		ID:       "auth-mimo",
+		Provider: "mimo",
+		Attributes: map[string]string{
+			"api_key":           "sk-test",
+			"base_url":          server.URL + "/v1",
+			"provider_protocol": config.ProviderProtocolAnthropicCompatible,
+		},
+	}
+	req := cornhubexecutor.Request{
+		Model:   "claude-test",
+		Payload: []byte(`{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"ping"}]}`),
+		Format:  sdktranslator.FromString("claude"),
+	}
+	opts := cornhubexecutor.Options{SourceFormat: sdktranslator.FromString("claude")}
+
+	resp, err := exec.Execute(context.Background(), auth, req, opts)
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if len(resp.Payload) == 0 {
+		t.Fatal("expected response payload")
+	}
+	if gotPath != "/v1/messages" {
+		t.Fatalf("path = %q, want /v1/messages", gotPath)
+	}
+	if !strings.Contains(gotQuery, "beta=true") {
+		t.Fatalf("query = %q, want beta=true", gotQuery)
+	}
+	if exec.Identifier() != "mimo" {
+		t.Fatalf("identifier = %q, want mimo", exec.Identifier())
+	}
+}

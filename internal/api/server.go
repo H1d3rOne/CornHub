@@ -1470,22 +1470,28 @@ func (s *Server) UpdateClients(cfg *config.Config) {
 	claudeAPIKeyCount := len(cfg.ClaudeKey)
 	codexAPIKeyCount := len(cfg.CodexKey)
 	vertexAICompatCount := len(cfg.VertexCompatAPIKey)
-	openAICompatCount := 0
+	compatibleProviderCount := 0
 	for _, entry := range cfg.OpenAICompatibleProviders() {
 		if entry.Disabled {
 			continue
 		}
-		openAICompatCount += len(entry.APIKeyEntries)
+		compatibleProviderCount += len(entry.APIKeyEntries)
+	}
+	for _, entry := range cfg.AnthropicCompatibleProviders() {
+		if entry.Disabled {
+			continue
+		}
+		compatibleProviderCount += len(entry.APIKeyEntries)
 	}
 
-	total := geminiAPIKeyCount + claudeAPIKeyCount + codexAPIKeyCount + vertexAICompatCount + openAICompatCount
-	fmt.Printf("server clients and configuration updated: %d clients (%d Gemini API keys + %d Claude API keys + %d Codex keys + %d Vertex-compat + %d OpenAI-compat)\n",
+	total := geminiAPIKeyCount + claudeAPIKeyCount + codexAPIKeyCount + vertexAICompatCount + compatibleProviderCount
+	fmt.Printf("server clients and configuration updated: %d clients (%d Gemini API keys + %d Claude API keys + %d Codex keys + %d Vertex-compat + %d compatible provider keys)\n",
 		total,
 		geminiAPIKeyCount,
 		claudeAPIKeyCount,
 		codexAPIKeyCount,
 		vertexAICompatCount,
-		openAICompatCount,
+		compatibleProviderCount,
 	)
 }
 

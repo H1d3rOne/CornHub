@@ -66,12 +66,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;c
 .prov-tab:hover{color:var(--text)}
 .prov-tab.active{background:linear-gradient(135deg,#7c5cff,#9d7bff);color:#fff;box-shadow:0 4px 12px rgba(124,92,255,.35)}
 .provider-route-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
-.provider-route-main{display:flex;align-items:center;gap:10px;min-width:0}
+.provider-route-main{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}
 .provider-route-main h3{font-size:15px;font-weight:700}
+.provider-route-switches{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .provider-route-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-dim);font-weight:700;cursor:pointer;user-select:none}
 .provider-route-hint{font-size:11px;color:var(--text-dim);margin-top:-6px;margin-bottom:12px}
+.provider-config-target{padding:5px 8px;background:var(--input-bg);border:1px solid rgba(124,92,255,.18);border-radius:8px;color:var(--text);font-size:11px;outline:none}
 .provider-card-action-icon{width:28px;height:28px;padding:0;justify-content:center}
 .provider-card-action-icon svg{width:14px;height:14px}
+.provider-route-apply-btn svg{width:13px;height:13px}
 /* Table */
 .table{width:100%;border-collapse:collapse;font-size:13px}
 .table th{text-align:left;padding:10px 12px;color:var(--text-dim);font-weight:600;border-bottom:1px solid rgba(120,120,140,.15);font-size:11px;text-transform:uppercase;letter-spacing:.4px}
@@ -1461,13 +1464,17 @@ const I18N_PHRASES={
     'No calls yet':'暂无调用',
     'Sync':'同步',
     'Configure':'配置',
+    'Configure to':'配置到',
     'Configure model':'配置模型',
     'Configuration failed':'配置失败',
-    'Route mode':'路由模式',
+    'Codex route':'Codex 路由',
+    'Claude Code route':'Claude Code 路由',
     'Route local client via gateway':'通过网关路由本地客户端',
     'Apply route to local client':'应用路由到本地客户端',
+    'Apply Codex route to local client':'应用 Codex 路由到本地客户端',
+    'Apply Claude Code route to local client':'应用 Claude Code 路由到本地客户端',
     'Route mode is enabled. Use Apply instead.':'路由模式已开启，请使用应用按钮。',
-    'This provider type has no local client route target yet.':'该提供商类型暂无本地客户端配置目标。',
+    'This local client route is enabled. Use Apply instead.':'该本地客户端路由已开启，请使用应用按钮。',
     'Local client requests will use this gateway as base URL. Apply a provider to pin api key and model.':'本地客户端请求会使用本网关作为 Base URL。应用某个提供商以绑定 API Key 和模型。',
     'Provider API key is unavailable.':'Provider API Key 不可用。',
     'Sync model':'同步模型',
@@ -2245,15 +2252,19 @@ const provTabs=[{k:'openai',l:'OpenAI Compatible'},{k:'claude',l:'Anthropic Comp
 let curProv='openai';
 function loadProviders(){const a=document.getElementById('area');a.innerHTML=`<div class="prov-tabs">${provTabs.map(t=>`<div class="prov-tab ${t.k===curProv?'active':''}" onclick="switchProv(this,'${t.k}')">${txEsc(t.l)}</div>`).join('')}</div><div id="prov-area"></div>`;renderProv(curProv)}
 function switchProv(el,k){curProv=k;document.querySelectorAll('.prov-tab').forEach(t=>t.classList.remove('active'));el.classList.add('active');renderProv(k)}
-function renderProv(k){document.getElementById('prov-area').innerHTML=`<div class="empty">${txEsc('Loading...')}</div>`;if(k==='openai')return loadOpenAI();if(k==='generic')return loadGeneric();if(k==='settings')return loadProvSettings();return loadKeys(k)}
+function renderProv(k){document.getElementById('prov-area').innerHTML=`<div class="empty">${txEsc('Loading...')}</div>`;if(k==='openai')return loadOpenAI();if(k==='claude')return loadAnthropicCompat();if(k==='generic')return loadGeneric();if(k==='settings')return loadProvSettings();return loadKeys(k)}
 const providerRouteStoragePrefix='cornhub.providerRoute.';
+const providerConfigTargetStoragePrefix='cornhub.providerConfigTarget.';
 const providerModelChoiceStoragePrefix='cornhub.providerModelChoice.';
 const providerConfigureModelChoiceStoragePrefix='cornhub.providerConfigureModelChoice.';
 const providerTestModelChoiceStoragePrefix='cornhub.providerTestModelChoice.';
-function providerRouteEnabled(type){if(!providerRouteTarget(type))return false;try{return localStorage.getItem(providerRouteStoragePrefix+type)==='1'}catch(e){return false}}
-function setProviderRouteEnabled(type,on){try{localStorage.setItem(providerRouteStoragePrefix+type,on?'1':'0')}catch(e){}}
-function providerRouteTarget(type){if(type==='openai'||type==='generic')return 'codex';if(type==='claude')return 'claude-code';return ''}
-function providerRouteGatewayBaseURL(type,target){const origin=window.location.origin.replace(/\/+$/,'');if(target==='codex')return origin+'/backend-api/codex';if(target==='claude-code')return origin+'/v1';if(type==='gemini'||type==='vertex')return origin+'/v1beta';return origin+'/v1'}
+const providerLocalConfigTargets=['codex','claude-code'];
+function providerRouteStorageKey(type,target){return providerRouteStoragePrefix+String(type||'provider')+'.'+String(target||'')}
+function legacyProviderRouteTarget(type){if(type==='openai'||type==='generic')return 'codex';if(type==='claude')return 'claude-code';return ''}
+function providerRouteEnabled(type,target){target=String(target||'').trim();if(!target)return false;try{const key=providerRouteStorageKey(type,target);const stored=localStorage.getItem(key);if(stored!==null)return stored==='1';const legacy=legacyProviderRouteTarget(type);if(legacy===target)return localStorage.getItem(providerRouteStoragePrefix+type)==='1'}catch(e){}return false}
+function setProviderRouteEnabled(type,target,on){try{localStorage.setItem(providerRouteStorageKey(type,target),on?'1':'0')}catch(e){}}
+function providerActiveRouteTargets(type){return providerLocalConfigTargets.filter(target=>providerRouteEnabled(type,target))}
+function providerRouteGatewayBaseURL(type,target){const origin=window.location.origin.replace(/\/+$/,'');if(target==='codex')return origin+'/backend-api/codex';if(target==='claude-code')return origin+'/v1';return origin+'/v1'}
 function routeApplyIcon(){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/></svg>'}
 function providerModelChoiceKey(type,name,baseUrl,index){const ident=String(name||'').trim()||((Number.isFinite(Number(index))&&Number(index)>=0)?'#'+String(index):'new');return [String(type||'provider').trim(),ident,String(baseUrl||'').trim()].join('|')}
 function readStoredProviderModelChoice(prefix,choiceKey){if(!choiceKey)return '';try{return localStorage.getItem(prefix+choiceKey)||''}catch(e){return ''}}
@@ -2266,10 +2277,19 @@ function providerPreferredDisplayModel(choiceKey,models){const opts=(models||[])
 function providerPreferredModalTestModel(choiceKey,models){const rows=(models||[]).map(m=>({test:modalModelTestValue(m),display:modelDisplayName(m)||modalModelTestValue(m),name:String(m?.name||'').trim(),alias:String(m?.alias||'').trim()})).filter(r=>r.test);if(!rows.length)return '';const saved=readProviderTestModelChoice(choiceKey);if(saved){const wanted=normUsageKey(saved);const hit=rows.find(r=>[r.test,r.display,r.name,r.alias].some(v=>normUsageKey(v)===wanted));if(hit)return hit.test}return rows[0].test}
 function modalStoredModelChoice(value){const wanted=normUsageKey(value);const row=modalModelRows().find(m=>[modalModelTestValue(m),modelDisplayName(m),m?.name,m?.alias].some(v=>normUsageKey(v)===wanted));return row?(modelDisplayName(row)||modalModelTestValue(row)):String(value||'').trim()}
 function rememberModalSelectedModel(value){const choiceKey=document.getElementById('m-model-choice-key')?.value||'';saveProviderTestModelChoice(choiceKey,modalStoredModelChoice(value))}
-function providerRouteUnsupported(){toast('This provider type has no local client route target yet.','error')}
-async function toggleProviderRoute(type,on){const target=providerRouteTarget(type);if(on&&!target){setProviderRouteEnabled(type,false);providerRouteUnsupported();renderProv(type);return}if(on&&target){const ok=await configureLocalConfig(target,providerRouteGatewayBaseURL(type,target),'','','');if(!ok){setProviderRouteEnabled(type,false);renderProv(type);return}}setProviderRouteEnabled(type,on);renderProv(type)}
-function providerRouteToolbar(type,title,addButtonHtml){const on=providerRouteEnabled(type);return `<div class="provider-route-toolbar"><div class="provider-route-main"><h3>${txEsc(title)}</h3><label class="provider-route-switch" title="${txEscAttr('Route local client via gateway')}" onclick="toggleProviderRoute('${type}',${!on})"><span class="toggle ${on?'on':''}"></span><span>${txEsc('Route mode')}</span></label></div>${addButtonHtml||''}</div>${on?`<div class="provider-route-hint">${txEsc('Local client requests will use this gateway as base URL. Apply a provider to pin api key and model.')}</div>`:''}`}
-function applyProviderRouteFromCard(uid,type,target,apiKey,name){const routeTarget=target||providerRouteTarget(type);if(!routeTarget)return providerRouteUnsupported();const key=String(apiKey||'').trim();if(!key||isRedactedUISecret(key))return toast('Provider API key is unavailable.','error');const sel=document.getElementById('psel-'+uid);const model=sel?sel.value:'';const root=document.getElementById('mdd-'+uid);saveProviderConfigureModelChoice(root?.dataset.choiceKey||'',model);return configureLocalConfig(routeTarget,providerRouteGatewayBaseURL(type,routeTarget),key,model,name)}
+function providerRouteTargetLabel(target){return target==='claude-code'?'Claude Code':'Codex'}
+function providerRouteSwitchLabel(target){return target==='claude-code'?'Claude Code route':'Codex route'}
+function providerRouteApplyTitle(target){return target==='claude-code'?'Apply Claude Code route to local client':'Apply Codex route to local client'}
+async function toggleProviderRoute(type,target,on){if(on){const ok=await configureLocalConfig(target,providerRouteGatewayBaseURL(type,target),'','','');if(!ok){setProviderRouteEnabled(type,target,false);renderProv(type);return}}setProviderRouteEnabled(type,target,on);renderProv(type)}
+function providerRouteToolbar(type,title,addButtonHtml){const switches=providerLocalConfigTargets.map(target=>{const on=providerRouteEnabled(type,target);return `<label class="provider-route-switch" title="${txEscAttr('Route local client via gateway')}" onclick="toggleProviderRoute('${type}','${target}',${!on})"><span class="toggle ${on?'on':''}"></span><span>${txEsc(providerRouteSwitchLabel(target))}</span></label>`}).join('');const on=providerActiveRouteTargets(type).length>0;return `<div class="provider-route-toolbar"><div class="provider-route-main"><h3>${txEsc(title)}</h3><div class="provider-route-switches">${switches}</div></div>${addButtonHtml||''}</div>${on?`<div class="provider-route-hint">${txEsc('Local client requests will use this gateway as base URL. Apply a provider to pin api key and model.')}</div>`:''}`}
+function providerRouteBlockedMessage(target){const label=localConfigTargetLabel(target);return currentLang==='zh'?`${label} 路由已开启，请使用应用按钮。`:`${label} route is enabled. Use Apply instead.`}
+function providerConfigTargetStorageKey(uid){return providerConfigTargetStoragePrefix+String(uid||'')}
+function readProviderConfigTarget(uid){try{const v=localStorage.getItem(providerConfigTargetStorageKey(uid));if(providerLocalConfigTargets.includes(v))return v}catch(e){}return 'codex'}
+function saveProviderConfigTarget(uid,target){if(!providerLocalConfigTargets.includes(target))return;try{localStorage.setItem(providerConfigTargetStorageKey(uid),target)}catch(e){}}
+function providerConfigTargetOptionsHtml(uid,type,choiceKey){const key=choiceKey||uid;const selected=readProviderConfigTarget(key);return `<div style="display:flex;align-items:center;gap:6px;margin-top:4px" onclick="event.stopPropagation()"><label style="font-size:11px;color:var(--text-dim);white-space:nowrap">${txEsc('Configure to')}</label><select class="provider-config-target" id="pcfg-${uid}" data-choice-key="${escAttr(key)}" onchange="providerConfigTargetChanged('${uid}','${type}')">${providerLocalConfigTargets.map(target=>`<option value="${target}" ${target===selected?'selected':''}>${txEsc(providerRouteTargetLabel(target))}</option>`).join('')}</select></div>`}
+function providerConfigTargetChanged(uid,type){const sel=document.getElementById('pcfg-'+uid);const target=sel?sel.value:'codex';saveProviderConfigTarget(sel?.dataset.choiceKey||uid,target);const btn=document.getElementById('pcfg-btn-'+uid);if(btn){const disabled=providerRouteEnabled(type,target);btn.disabled=disabled;btn.title=txAttr(disabled?providerRouteBlockedMessage(target):'Configure local client')}}
+function applyProviderRouteFromCard(uid,type,target,apiKey,name){const key=String(apiKey||'').trim();if(!key||isRedactedUISecret(key))return toast('Provider API key is unavailable.','error');const sel=document.getElementById('psel-'+uid);const model=sel?sel.value:'';const root=document.getElementById('mdd-'+uid);saveProviderConfigureModelChoice(root?.dataset.choiceKey||'',model);return configureLocalConfig(target,providerRouteGatewayBaseURL(type,target),key,model,name)}
+function providerRouteActions(type,uid,apiKey,name){return providerActiveRouteTargets(type).map(target=>({target,action:`applyProviderRouteFromCard('${uid}','${type}','${target}','${jsStr(apiKey)}','${jsStr(name||'')}')`}))}
 
 // --- Dynamic repeatable rows (models / multi-keys) ---
 function rowsHtml(id,items,fields){return `<div id="${id}">${(items||[]).map(it=>rowHtml(id,fields,it)).join('')}</div><button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px" onclick="addRow('${id}',${JSON.stringify(fields).replace(/"/g,'&quot;')})">${txEsc('+ Add')}</button>`}
@@ -2292,6 +2312,7 @@ function modalModelLabel(m){const name=String(m?.name||'').trim(),alias=String(m
 function testModelOptionsHtml(models,selected){const rows=(models||[]).map(m=>({value:modalModelTestValue(m),label:modalModelLabel(m)})).filter(m=>m.value);const seen=new Set();const opts=rows.filter(m=>{if(seen.has(m.value))return false;seen.add(m.value);return true});if(!opts.length)return `<option value="">${txEsc('No models configured')}</option>`;const sel=selected&&opts.some(o=>o.value===selected)?selected:opts[0].value;return opts.map(o=>`<option value="${escAttr(o.value)}" ${o.value===sel?'selected':''}>${esc(o.label)}</option>`).join('')}
 function refreshModalTestModels(preferred){const sel=document.getElementById('m-test-model');if(!sel)return;const current=preferred!==undefined?preferred:sel.value;sel.innerHTML=testModelOptionsHtml(modalModelRows(),current);if(preferred!==undefined)rememberModalSelectedModel(sel.value);syncSelectedModelRow()}
 function modalSelectedTestModel(){const sel=document.getElementById('m-test-model');if(sel){refreshModalTestModels(sel.value);return (sel.value||'').trim()}const first=modalModelRows()[0];return modalModelTestValue(first)}
+const testModelDropdownSyncMarker='onchange="syncSelectedModelRow()"';
 function testModelPickerHtml(models,choiceKey){const selected=providerPreferredModalTestModel(choiceKey,models||[]);return `<div class="form-group" style="margin-top:8px"><label>${txEsc('Test model')}</label><select id="m-test-model" onfocus="refreshModalTestModels(this.value)" onclick="refreshModalTestModels(this.value)" onchange="rememberModalSelectedModel(this.value);syncSelectedModelRow()">${testModelOptionsHtml(models||[],selected)}</select><div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Defaults to the first configured model. Click a row or choose from the list before testing the key.')}</div></div>`}
 function modelRowsHtml(models){const fields=JSON.stringify(MODEL_FIELDS).replace(/"/g,'&quot;');return `<div class="provider-modal-model-list"><div id="m-models">${(models||[]).map(it=>rowHtml('m-models',MODEL_FIELDS,it)).join('')}</div></div><button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px" onclick="addRow('m-models',${fields})">${txEsc('+ Add')}</button>`}
 function modelsBlock(models,choiceKey){return `<div class="form-group"><input type="hidden" id="m-model-choice-key" value="${escAttr(choiceKey||'')}"><label style="display:flex;justify-content:space-between;align-items:center">${txEsc('Models (name → alias)')} <button type="button" class="btn btn-ghost btn-sm" onclick="importModels()">${txEsc('Import from URL')}</button></label>${testModelPickerHtml(models,choiceKey)}${modelRowsHtml(models)}</div>`}
@@ -2325,15 +2346,20 @@ function providerKeyRowsHtml(rows){rows=Array.isArray(rows)?rows:[];if(!rows.len
 function providerDetails(o){return `<div class="provider-detail"><div class="provider-detail-row"><div class="name">${txEsc('Prefix')}</div><div class="value mono" title="${escAttr(o.prefix||'-')}">${esc(o.prefix||'-')}</div></div><div class="provider-detail-row"><div class="name">${txEsc('Address')}</div><div class="value mono" title="${escAttr(o.baseUrl||'-')}">${esc(o.baseUrl||'-')}</div></div><div class="provider-detail-row models"><div class="name">${txEsc('Models')}</div><div class="value"><div style="font-size:10px;color:var(--text-dim);margin-bottom:4px">${fmtNum(o.modelCount||0)} ${txEsc('configured')}</div>${providerModelsDetail(o.modelNames)}</div></div><div class="provider-detail-row keys"><div class="value">${providerKeyRowsHtml(o.keyRows)}</div></div></div>`}
 function provCard(o){
   const tog=o.toggle?`<span class="toggle ${o.enabled?'on':''}" title="${o.enabled?txEscAttr('Enabled'):txEscAttr('Disabled')}" onclick="event.stopPropagation();${o.toggle}"></span>`:'';
-  const syncTitle=o.syncDisabled?'Route mode is enabled. Use Apply instead.':'Configure local client';
-  const syncBtn=o.sync?`<button class="btn btn-ghost btn-sm" style="font-size:11px" title="${txEscAttr(syncTitle)}" ${o.syncDisabled?'disabled':''} onclick="event.stopPropagation();${o.sync}">${txEsc('Configure')}</button>`:'';
-  const applyBtn=o.applyRoute?`<button class="btn btn-ghost btn-sm provider-card-action-icon" title="${txEscAttr('Apply route to local client')}" aria-label="${txEscAttr('Apply route to local client')}" onclick="event.stopPropagation();${o.applyRoute}">${routeApplyIcon()}</button>`:'';
+  const targetChoiceKey=o.configTargetKey||o.modelChoiceKey||o.uid;
+  const selectedTarget=readProviderConfigTarget(targetChoiceKey);
+  const syncDisabled=!!(o.type&&providerRouteEnabled(o.type,selectedTarget));
+  const syncTitle=syncDisabled?providerRouteBlockedMessage(selectedTarget):'Configure local client';
+  const syncBtn=o.sync?`<button id="pcfg-btn-${o.uid}" class="btn btn-ghost btn-sm" style="font-size:11px" title="${txEscAttr(syncTitle)}" ${syncDisabled?'disabled':''} onclick="event.stopPropagation();${o.sync}">${txEsc('Configure')}</button>`:'';
+  const routeActions=Array.isArray(o.routeActions)?o.routeActions:[];
+  const applyBtn=routeActions.map(a=>`<button class="btn btn-ghost btn-sm provider-route-apply-btn" title="${txEscAttr(providerRouteApplyTitle(a.target))}" aria-label="${txEscAttr(providerRouteApplyTitle(a.target))}" onclick="event.stopPropagation();${a.action}">${routeApplyIcon()}<span>${txEsc(providerRouteTargetLabel(a.target))}</span></button>`).join('');
   const testIcon=o.test?`<button class="btn btn-ghost btn-sm" style="font-size:13px;padding:2px 6px" title="${txEscAttr('Test connectivity')}" onclick="event.stopPropagation();${o.test}">⚡</button>`:'';
   const modelOptions=Array.isArray(o.models)?o.models.map(m=>String(m||'').trim()).filter(Boolean):[];
   const selectedModel=providerPreferredDisplayModel(o.modelChoiceKey||o.uid,modelOptions);
-  const modelSel=((o.sync||o.applyRoute)&&o.uid&&modelOptions.length)?`<div style="display:flex;align-items:center;gap:6px;margin-top:4px" onclick="event.stopPropagation()"><label style="font-size:11px;color:var(--text-dim);white-space:nowrap">${txEsc('Configure model')}</label><div class="mdd" id="mdd-${o.uid}" data-choice-key="${escAttr(o.modelChoiceKey||o.uid||'')}"><input type="hidden" id="psel-${o.uid}" value="${escAttr(selectedModel)}"><button type="button" class="mdd-btn" onclick="event.stopPropagation();toggleMdd('${o.uid}')"><span id="mddl-${o.uid}">${esc(selectedModel)}</span></button><div class="mdd-pop">${modelOptions.map(m=>`<div class="mdd-opt${m===selectedModel?' sel':''}" data-v="${escAttr(m)}" onclick="event.stopPropagation();selectMdd('${o.uid}',this)" title="${escAttr(m)}">${esc(m)}</div>`).join('')}</div></div></div>`:'';
+  const targetSel=o.sync&&o.uid?providerConfigTargetOptionsHtml(o.uid,o.type||'',targetChoiceKey):'';
+  const modelSel=((o.sync||routeActions.length)&&o.uid&&modelOptions.length)?`<div style="display:flex;align-items:center;gap:6px;margin-top:4px" onclick="event.stopPropagation()"><label style="font-size:11px;color:var(--text-dim);white-space:nowrap">${txEsc('Configure model')}</label><div class="mdd" id="mdd-${o.uid}" data-choice-key="${escAttr(o.modelChoiceKey||o.uid||'')}"><input type="hidden" id="psel-${o.uid}" value="${escAttr(selectedModel)}"><button type="button" class="mdd-btn" onclick="event.stopPropagation();toggleMdd('${o.uid}')"><span id="mddl-${o.uid}">${esc(selectedModel)}</span></button><div class="mdd-pop">${modelOptions.map(m=>`<div class="mdd-opt${m===selectedModel?' sel':''}" data-v="${escAttr(m)}" onclick="event.stopPropagation();selectMdd('${o.uid}',this)" title="${escAttr(m)}">${esc(m)}</div>`).join('')}</div></div></div>`:'';
   const meta=(o.meta||[]).length?`<div style="display:flex;flex-wrap:wrap;gap:6px">${(o.meta||[]).map(([k,v])=>`<span style="font-size:11px;color:var(--text-dim);background:rgba(124,92,255,.08);padding:3px 8px;border-radius:6px">${txEsc(k)}: <b style="color:var(--text)">${txEsc(String(v))}</b></span>`).join('')}</div>`:'';
-  return `<div class="stat-card provider-card" style="cursor:pointer;display:flex;flex-direction:column;gap:10px" onclick="${o.edit}"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div style="min-width:0;display:flex;align-items:center;gap:4px"><div><div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${txEsc(String(o.title))}</div><div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${txEsc(String(o.sub))}</div></div>${testIcon}</div>${tog}</div>${providerKpis(o)}${providerDetails(o)}${meta}${modelStatusBar(o.modelStats)}${modelSel}<div style="display:flex;gap:6px;justify-content:flex-end" onclick="event.stopPropagation()">${applyBtn}${syncBtn}<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();${o.edit}">${txEsc('Edit')}</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();${o.del}">${txEsc('Delete')}</button></div></div>`
+  return `<div class="stat-card provider-card" style="cursor:pointer;display:flex;flex-direction:column;gap:10px" onclick="${o.edit}"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><div style="min-width:0;display:flex;align-items:center;gap:4px"><div><div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${txEsc(String(o.title))}</div><div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${txEsc(String(o.sub))}</div></div>${testIcon}</div>${tog}</div>${providerKpis(o)}${providerDetails(o)}${meta}${modelStatusBar(o.modelStats)}${targetSel}${modelSel}<div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap" onclick="event.stopPropagation()">${applyBtn}${syncBtn}<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();${o.edit}">${txEsc('Edit')}</button><button class="btn btn-danger btn-sm" onclick="event.stopPropagation();${o.del}">${txEsc('Delete')}</button></div></div>`
 }
 
 function toggleMdd(uid){const el=document.getElementById('mdd-'+uid);if(!el)return;const wasOpen=el.classList.contains('open');document.querySelectorAll('.mdd.open').forEach(x=>x.classList.remove('open'));if(!wasOpen)el.classList.add('open')}
@@ -2363,7 +2389,7 @@ async function testProviderKeyFromModal(btn,keyInputId,kind){const baseUrl=(docu
 function localConfigTargetLabel(target){return target==='claude-code'?'Claude Code':(target==='codex'?'Codex':String(target||'local client'))}
 function localConfigMissingMessage(target,path){const label=localConfigTargetLabel(target),p=path?String(path):'';return currentLang==='zh'?`${label} 配置文件不存在${p?'：'+p:''}。请先启动或初始化该客户端，生成配置文件后再配置。`:`${label} config file not found${p?': '+p:''}. Start or initialize that client first, then configure again.`}
 async function configureLocalConfig(target,baseUrl,apiKey,model,name){try{const status=await api('/local-config-status?target='+encodeURIComponent(target));if(!status.exists){toast(localConfigMissingMessage(target,status.path),'error');return false}await api('/sync-local-config',{method:'POST',body:JSON.stringify({target,base_url:baseUrl,api_key:apiKey,model:model||'',name:name||''})});const label=localConfigTargetLabel(target);toast(currentLang==='zh'?`已配置 ${label}${model?' · '+model:''}`:`Configured ${label}${model?' · '+model:''}`);return true}catch(e){toast(e.error||e.message||'Configuration failed','error');return false}}
-function configureFromCard(uid,target,baseUrl,apiKey,name){const sel=document.getElementById('psel-'+uid);const model=sel?sel.value:'';const root=document.getElementById('mdd-'+uid);saveProviderConfigureModelChoice(root?.dataset.choiceKey||'',model);return configureLocalConfig(target,baseUrl,apiKey,model,name)}
+function configureFromCard(uid,type,baseUrl,apiKey,name){const targetSel=document.getElementById('pcfg-'+uid);const target=targetSel?targetSel.value:readProviderConfigTarget(uid);saveProviderConfigTarget(targetSel?.dataset.choiceKey||uid,target);if(type&&providerRouteEnabled(type,target)){toast(providerRouteBlockedMessage(target),'error');providerConfigTargetChanged(uid,type);return false}const sel=document.getElementById('psel-'+uid);const model=sel?sel.value:'';const root=document.getElementById('mdd-'+uid);saveProviderConfigureModelChoice(root?.dataset.choiceKey||'',model);return configureLocalConfig(target,baseUrl,apiKey,model,name)}
 const keyEndpoints={gemini:'/gemini-api-key',claude:'/claude-api-key',vertex:'/vertex-api-key'};
 const keyTitles={gemini:'Gemini',claude:'Anthropic Compatible',vertex:'Vertex'};
 async function loadKeys(type){
@@ -2371,7 +2397,6 @@ async function loadKeys(type){
   try{
     const [d,ctx]=await Promise.all([api(keyEndpoints[type]),loadUsageContext()]);
     const keys=d[keyEndpoints[type].slice(1)]||[];
-    const routeOn=providerRouteEnabled(type);
     const cards=keys.map((k,i)=>{
       const uid=type+'-'+i;
       const choiceKey=providerModelChoiceKey(type,'',k['base-url']||'',i);
@@ -2379,7 +2404,8 @@ async function loadKeys(type){
       const modelNames=models.map(modelDisplayName).filter(Boolean);
       const keyRefs=providerAPIKeyRefs(k);
       const providerNames=providerUsageNames(type);
-      const syncOpt=type==='claude'?{uid,models:modelNames,sync:`configureFromCard('${uid}','claude-code','${jsStr(k['base-url']||'')}','${jsStr(k['api-key']||'')}','')`,syncDisabled:routeOn,applyRoute:routeOn?`applyProviderRouteFromCard('${uid}','claude','claude-code','${jsStr(k['api-key']||'')}','')`:''}:{};
+      const providerName=keyTitles[type]+' #'+(i+1);
+      const syncOpt={uid,models:modelNames,type,sync:`configureFromCard('${uid}','${type}','${jsStr(k['base-url']||'')}','${jsStr(k['api-key']||'')}','${jsStr(providerName)}')`,routeActions:providerRouteActions(type,uid,k['api-key']||'',providerName)};
       return provCard({
         title:`${tx(keyTitles[type])} #${i+1}`,
         sub:k['base-url']||'default endpoint',
@@ -2476,7 +2502,6 @@ async function loadOpenAI(){
   try{
     const [d,ctx]=await Promise.all([api('/openai-compatibility'),loadUsageContext()]);
     const entries=d['openai-compatibility']||[];
-    const routeOn=providerRouteEnabled('openai');
     const cards=entries.map((e,i)=>{
       const firstKey=(e['api-key-entries']||[])[0];
       const uid='oai-'+i;
@@ -2503,9 +2528,9 @@ async function loadOpenAI(){
         modelChoiceKey:choiceKey,
         uid,
         models:modelNames,
-        sync:`configureFromCard('${uid}','codex','${jsStr(e['base-url']||'')}','${jsStr(firstKey?firstKey['api-key']:'')}','${jsStr(e.name||'')}')`,
-        syncDisabled:routeOn,
-        applyRoute:routeOn?`applyProviderRouteFromCard('${uid}','openai','codex','${jsStr(firstKey?firstKey['api-key']:'')}','${jsStr(e.name||'')}')`:'',
+        type:'openai',
+        sync:`configureFromCard('${uid}','openai','${jsStr(e['base-url']||'')}','${jsStr(firstKey?firstKey['api-key']:'')}','${jsStr(e.name||'')}')`,
+        routeActions:providerRouteActions('openai',uid,firstKey?firstKey['api-key']:'',e.name||''),
         edit:`openaiModal(${i})`,
         del:`delOpenAI(${i})`
       });
@@ -2519,7 +2544,7 @@ const OAKEY_FIELDS=[{k:'api-key',p:'sk-...'},{k:'proxy-url',p:'proxy (optional)'
 function keyRowHtml(id,fields,it){it=it||{};return `<div class="dyn-row" data-auth-index="${escAttr(it['auth-index']||'')}" style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input data-f="api-key" placeholder="${txEscAttr('sk-...')}" value="${escAttr(it['api-key']||'')}" style="flex:1;padding:7px 10px;background:var(--input-bg);border:1px solid rgba(124,92,255,.18);border-radius:8px;color:var(--text);font-size:12px;outline:none"><div style="flex:1">${proxyFieldHtml('px-'+Math.random().toString(36).slice(2),it['proxy-url']||'','proxy-url')}</div><button type="button" class="btn btn-ghost btn-sm" style="font-size:13px;padding:2px 6px" title="${txEscAttr('Test this key')}" onclick="testKeyRow(this)">⚡</button><button type="button" class="btn btn-danger btn-sm" onclick="this.parentNode.remove()">×</button></div>`}
 function keyRowsHtml(id,items,fields){return `<div id="${id}">${(items||[]).map(it=>keyRowHtml(id,fields,it)).join('')}</div><button type="button" class="btn btn-ghost btn-sm" style="margin-top:4px" onclick="addKeyRow('${id}',${JSON.stringify(fields).replace(/"/g,'&quot;')})">${txEsc('+ Add')}</button>`}
 function addKeyRow(id,fields){document.getElementById(id).insertAdjacentHTML('beforeend',keyRowHtml(id,fields,{}))}
-async function testKeyRow(btn){const row=btn.closest('.dyn-row');const key=row.querySelector('[data-f="api-key"]')?.value.trim();const authIndex=(row?.dataset.authIndex||'').trim();const baseUrl=(document.getElementById('m-b')?.value||'').trim();if(!baseUrl)return toast('Base URL required','error');if(!key&&!authIndex)return toast('API Key required','error');return testProviderKey(baseUrl,key,modalSelectedTestModel(),'openai',btn,authIndex)}
+async function testKeyRow(btn){const row=btn.closest('.dyn-row');const key=row.querySelector('[data-f="api-key"]')?.value.trim();const authIndex=(row?.dataset.authIndex||'').trim();const baseUrl=(document.getElementById('m-b')?.value||'').trim();const kind=(document.getElementById('m-provider-kind')?.value||'openai').trim();if(!baseUrl)return toast('Base URL required','error');if(!key&&!authIndex)return toast('API Key required','error');return testProviderKey(baseUrl,key,modalSelectedTestModel(),kind,btn,authIndex)}
 async function openaiModal(idx){
   await getProxyPool();
   const d=await api('/openai-compatibility');
@@ -2527,12 +2552,70 @@ async function openaiModal(idx){
   const e=idx>=0?arr[idx]:{};
   const choiceKey=providerModelChoiceKey('openai',e.name||'',e['base-url']||'',idx);
   const modalTitle=`${tx(idx>=0?'Edit':'Add')} ${tx('OpenAI Compat Provider')}`;
-  showModal(modalTitle,`<div class="form-row"><div class="form-group"><label>${txEsc('Name')}</label><input id="m-n" value="${escAttr(e.name||'')}" placeholder="${txEscAttr('my-provider')}"></div><div class="form-group"><label>${txEsc('Prefix')}</label><input id="m-p" value="${escAttr(e.prefix||'')}"></div></div><div class="form-row"><div class="form-group"><label>${txEsc('Base URL')}</label><input id="m-b" value="${escAttr(e['base-url']||'')}" placeholder="${txEscAttr('https://api.openai.com')}"></div><div class="form-group"><label>${txEsc('Priority')}</label><input id="m-pr" type="number" value="${e.priority||0}"></div></div><div class="form-group"><label>${txEsc('API Keys')}</label>${keyRowsHtml('m-keys',e['api-key-entries'],OAKEY_FIELDS)}<div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Saved keys are shown directly in this trusted management UI.')}</div></div>${modelsBlock(e.models,choiceKey)}`,async()=>{const n=document.getElementById('m-n').value.trim(),b=document.getElementById('m-b').value.trim();if(!n||!b)return toast('Name and URL required','error');const entry={name:n,'base-url':b,priority:parseInt(document.getElementById('m-pr').value)||0,prefix:document.getElementById('m-p').value.trim(),disabled:e.disabled||false,'api-key-entries':collectRows('m-keys',OAKEY_FIELDS),models:collectRows('m-models',MODEL_FIELDS)};saveProviderTestModelChoice(providerModelChoiceKey('openai',entry.name,entry['base-url'],idx),modalStoredModelChoice(modalSelectedTestModel()));if(idx>=0)arr[idx]=entry;else arr.push(entry);await api('/openai-compatibility',{method:'PUT',body:JSON.stringify(arr)});closeModal();toast('Saved');loadOpenAI()});
+  showModal(modalTitle,`<input type="hidden" id="m-provider-kind" value="openai"><div class="form-row"><div class="form-group"><label>${txEsc('Name')}</label><input id="m-n" value="${escAttr(e.name||'')}" placeholder="${txEscAttr('my-provider')}"></div><div class="form-group"><label>${txEsc('Prefix')}</label><input id="m-p" value="${escAttr(e.prefix||'')}"></div></div><div class="form-row"><div class="form-group"><label>${txEsc('Base URL')}</label><input id="m-b" value="${escAttr(e['base-url']||'')}" placeholder="${txEscAttr('https://api.openai.com')}"></div><div class="form-group"><label>${txEsc('Priority')}</label><input id="m-pr" type="number" value="${e.priority||0}"></div></div><div class="form-group"><label>${txEsc('API Keys')}</label>${keyRowsHtml('m-keys',e['api-key-entries'],OAKEY_FIELDS)}<div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Saved keys are shown directly in this trusted management UI.')}</div></div>${modelsBlock(e.models,choiceKey)}`,async()=>{const n=document.getElementById('m-n').value.trim(),b=document.getElementById('m-b').value.trim();if(!n||!b)return toast('Name and URL required','error');const entry={name:n,'base-url':b,priority:parseInt(document.getElementById('m-pr').value)||0,prefix:document.getElementById('m-p').value.trim(),disabled:e.disabled||false,'api-key-entries':collectRows('m-keys',OAKEY_FIELDS),models:collectRows('m-models',MODEL_FIELDS)};saveProviderTestModelChoice(providerModelChoiceKey('openai',entry.name,entry['base-url'],idx),modalStoredModelChoice(modalSelectedTestModel()));if(idx>=0)arr[idx]=entry;else arr.push(entry);await api('/openai-compatibility',{method:'PUT',body:JSON.stringify(arr)});closeModal();toast('Saved');loadOpenAI()});
   refreshModalTestModels();
 }
 
 
 async function delOpenAI(i){if(!confirm('Delete?'))return;await api('/openai-compatibility?index='+i,{method:'DELETE'});toast('Deleted');loadOpenAI()}
+
+
+// Anthropic Compatibility -> prov-area (unified Provider format)
+async function loadAnthropicCompat(){
+  const a=document.getElementById('prov-area');
+  try{
+    const [d,ctx]=await Promise.all([api('/providers'),loadUsageContext()]);
+    const all=d['providers']||[];
+    const entries=all.map((e,i)=>({e,i})).filter(x=>providerTestKind(x.e.type||'')==='claude');
+    const cards=entries.map(({e,i},displayIndex)=>{
+      const uid='ant-'+i;
+      const choiceKey=providerModelChoiceKey('claude',e.name||'',e['base-url']||'',i);
+      const models=configuredModels(e.models);
+      const modelNames=models.map(modelDisplayName).filter(Boolean);
+      const providerName=providerRuntimeName(e.name,'anthropic-compatibility');
+      const providerNames=providerUsageNames(providerName);
+      const keyRefs=providerAPIKeyRefs(e);
+      const firstKey=keyRefs[0];
+      return provCard({
+        title:e.name||tx('unnamed'),
+        sub:e['base-url']||'-',
+        keyCount:keyRefs.length,
+        modelCount:models.length,
+        baseUrl:e['base-url']||'-',
+        prefix:e.prefix||'-',
+        modelNames,
+        keyRows:providerKeyRows(ctx,providerNames,keyRefs),
+        stats:providerCardStats(ctx,providerNames,keyRefs),
+        modelStats:providerModelStats(ctx,providerNames,models,e.prefix),
+        meta:[['Type',e.type||'anthropic-compatible'],['Priority',e.priority||0]],
+        toggle:`toggleProvider('/providers','providers',${i})`,
+        enabled:!e.disabled,
+        modelChoiceKey:choiceKey,
+        uid,
+        models:modelNames,
+        type:'claude',
+        sync:`configureFromCard('${uid}','claude','${jsStr(e['base-url']||'')}','${jsStr(firstKey?firstKey.apiKey:'')}','${jsStr(e.name||'')}')`,
+        routeActions:providerRouteActions('claude',uid,firstKey?firstKey.apiKey:'',e.name||''),
+        edit:`anthropicModal(${i})`,
+        del:`delAnthropicProvider(${i})`
+      });
+    }).join('');
+    a.innerHTML=`${providerRouteToolbar('claude','Anthropic Compatible',`<button class="btn btn-primary btn-sm" onclick="anthropicModal(-1)">${txEsc('+ Add')}</button>`)}${entries.length===0?`<div class="empty">${txEsc('No providers')}</div>`:`<div class="provider-grid">${cards}</div>`}`;
+  }catch(e){a.innerHTML=`<div class="empty">${e.error||e.message}</div>`}
+}
+
+async function anthropicModal(idx){
+  await getProxyPool();
+  const d=await api('/providers');
+  const arr=d['providers']||[];
+  const e=idx>=0?arr[idx]:{};
+  const choiceKey=providerModelChoiceKey('claude',e.name||'',e['base-url']||'',idx);
+  const modalTitle=`${tx(idx>=0?'Edit':'Add')} ${tx('Anthropic Compat Provider')}`;
+  showModal(modalTitle,`<input type="hidden" id="m-provider-kind" value="claude"><div class="form-row"><div class="form-group"><label>${txEsc('Name')}</label><input id="m-n" value="${escAttr(e.name||'')}" placeholder="${txEscAttr('my-provider')}"></div><div class="form-group"><label>${txEsc('Prefix')}</label><input id="m-p" value="${escAttr(e.prefix||'')}"></div></div><div class="form-row"><div class="form-group"><label>${txEsc('Base URL')}</label><input id="m-b" value="${escAttr(e['base-url']||'')}" placeholder="${txEscAttr('https://api.anthropic.com/v1')}"></div><div class="form-group"><label>${txEsc('Priority')}</label><input id="m-pr" type="number" value="${e.priority||0}"></div></div><div class="form-group"><label>${txEsc('API Keys')}</label>${keyRowsHtml('m-keys',e['api-key-entries'],OAKEY_FIELDS)}<div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Saved keys are shown directly in this trusted management UI.')}</div></div>${modelsBlock(e.models,choiceKey)}`,async()=>{const n=document.getElementById('m-n').value.trim(),b=document.getElementById('m-b').value.trim();if(!n||!b)return toast('Name and URL required','error');const entry={name:n,type:'anthropic-compatible','base-url':b,priority:parseInt(document.getElementById('m-pr').value)||0,prefix:document.getElementById('m-p').value.trim(),disabled:e.disabled||false,'api-key-entries':collectRows('m-keys',OAKEY_FIELDS),models:collectRows('m-models',MODEL_FIELDS)};const saveIndex=idx>=0?idx:arr.length;saveProviderTestModelChoice(providerModelChoiceKey('claude',entry.name,entry['base-url'],saveIndex),modalStoredModelChoice(modalSelectedTestModel()));if(idx>=0)arr[idx]=entry;else arr.push(entry);await api('/providers',{method:'PUT',body:JSON.stringify(arr)});closeModal();toast('Saved');loadAnthropicCompat()});
+  refreshModalTestModels();
+}
+
+async function delAnthropicProvider(i){if(!confirm('Delete?'))return;await api('/providers?index='+i,{method:'DELETE'});toast('Deleted');loadAnthropicCompat()}
 
 // Generic Providers -> prov-area
 async function loadGeneric(){
@@ -2540,7 +2623,6 @@ async function loadGeneric(){
   try{
     const [d,ctx]=await Promise.all([api('/providers'),loadUsageContext()]);
     const entries=d['providers']||[];
-    const routeOn=providerRouteEnabled('generic');
     const cards=entries.map((e,i)=>{
       const uid='gen-'+i;
       const choiceKey=providerModelChoiceKey('generic',e.name||'',e['base-url']||'',i);
@@ -2567,9 +2649,9 @@ async function loadGeneric(){
         modelChoiceKey:choiceKey,
         uid,
         models:modelNames,
-        sync:`configureFromCard('${uid}','codex','${jsStr(e['base-url']||'')}','${jsStr(firstKey?firstKey.apiKey:'')}','${jsStr(e.name||'')}')`,
-        syncDisabled:routeOn,
-        applyRoute:routeOn?`applyProviderRouteFromCard('${uid}','generic','codex','${jsStr(firstKey?firstKey.apiKey:'')}','${jsStr(e.name||'')}')`:'',
+        type:'generic',
+        sync:`configureFromCard('${uid}','generic','${jsStr(e['base-url']||'')}','${jsStr(firstKey?firstKey.apiKey:'')}','${jsStr(e.name||'')}')`,
+        routeActions:providerRouteActions('generic',uid,firstKey?firstKey.apiKey:'',e.name||''),
         edit:`providerModal(${i})`,
         del:`delProvider(${i})`
       });
@@ -2585,7 +2667,7 @@ async function providerModal(idx){
   const e=idx>=0?arr[idx]:{};
   const choiceKey=providerModelChoiceKey('generic',e.name||'',e['base-url']||'',idx);
   const modalTitle=`${tx(idx>=0?'Edit':'Add')} ${tx('Provider')}`;
-  showModal(modalTitle,`<input type="hidden" id="m-auth-index" value="${escAttr(e['auth-index']||'')}"><div class="form-row"><div class="form-group"><label>${txEsc('Name')}</label><input id="m-n" value="${escAttr(e.name||'')}"></div><div class="form-group"><label>${txEsc('Type')}</label><select id="m-t">${['','openai','azure','gemini','claude'].map(t=>`<option value="${t}" ${(e.type||'')===t?'selected':''}>${txEsc(t||'auto')}</option>`).join('')}</select></div></div><div class="form-group"><label>${txEsc('Base URL')}</label><input id="m-b" value="${escAttr(e['base-url']||'')}" placeholder="${txEscAttr('https://...')}"></div><div class="form-group"><label>${txEsc('API Key')}</label><div style="display:flex;gap:6px;align-items:center"><input id="m-k" value="${escAttr(e['api-key']||'')}" style="flex:1"><button type="button" class="btn btn-ghost btn-sm" style="font-size:13px;padding:7px 9px" title="${txEscAttr('Test this key')}" onclick="testProviderKeyFromModal(this,'m-k')">⚡</button></div><div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Saved keys are shown directly in this trusted management UI.')}</div></div><div class="form-row"><div class="form-group"><label>${txEsc('Priority')}</label><input id="m-pr" type="number" value="${e.priority||0}"></div><div class="form-group"><label>${txEsc('Proxy')}</label>${proxyFieldHtml('m-x',e['proxy-url']||'')}</div></div>${modelsBlock(e.models,choiceKey)}`,async()=>{const n=document.getElementById('m-n').value.trim(),b=document.getElementById('m-b').value.trim();if(!n||!b)return toast('Name and URL required','error');const entry={name:n,type:document.getElementById('m-t').value,'base-url':b,priority:parseInt(document.getElementById('m-pr').value)||0,'proxy-url':document.getElementById('m-x').value.trim(),disabled:e.disabled||false,models:collectRows('m-models',MODEL_FIELDS)};const k=document.getElementById('m-k').value.trim();if(k)entry['api-key']=k;saveProviderTestModelChoice(providerModelChoiceKey('generic',entry.name,entry['base-url'],idx),modalStoredModelChoice(modalSelectedTestModel()));if(idx>=0)arr[idx]=entry;else arr.push(entry);await api('/providers',{method:'PUT',body:JSON.stringify(arr)});closeModal();toast('Saved');loadGeneric()});
+  showModal(modalTitle,`<input type="hidden" id="m-auth-index" value="${escAttr(e['auth-index']||'')}"><div class="form-row"><div class="form-group"><label>${txEsc('Name')}</label><input id="m-n" value="${escAttr(e.name||'')}"></div><div class="form-group"><label>${txEsc('Type')}</label><select id="m-t">${['','openai-compatible','anthropic-compatible','openai','azure','gemini','claude'].map(t=>`<option value="${t}" ${(e.type||'')===t?'selected':''}>${txEsc(t||'auto')}</option>`).join('')}</select></div></div><div class="form-group"><label>${txEsc('Base URL')}</label><input id="m-b" value="${escAttr(e['base-url']||'')}" placeholder="${txEscAttr('https://...')}"></div><div class="form-group"><label>${txEsc('API Key')}</label><div style="display:flex;gap:6px;align-items:center"><input id="m-k" value="${escAttr(e['api-key']||'')}" style="flex:1"><button type="button" class="btn btn-ghost btn-sm" style="font-size:13px;padding:7px 9px" title="${txEscAttr('Test this key')}" onclick="testProviderKeyFromModal(this,'m-k')">⚡</button></div><div style="font-size:11px;color:var(--text-dim);margin-top:4px">${txEsc('Saved keys are shown directly in this trusted management UI.')}</div></div><div class="form-row"><div class="form-group"><label>${txEsc('Priority')}</label><input id="m-pr" type="number" value="${e.priority||0}"></div><div class="form-group"><label>${txEsc('Proxy')}</label>${proxyFieldHtml('m-x',e['proxy-url']||'')}</div></div>${modelsBlock(e.models,choiceKey)}`,async()=>{const n=document.getElementById('m-n').value.trim(),b=document.getElementById('m-b').value.trim();if(!n||!b)return toast('Name and URL required','error');const entry={name:n,type:document.getElementById('m-t').value,'base-url':b,priority:parseInt(document.getElementById('m-pr').value)||0,'proxy-url':document.getElementById('m-x').value.trim(),disabled:e.disabled||false,models:collectRows('m-models',MODEL_FIELDS)};const k=document.getElementById('m-k').value.trim();if(k)entry['api-key']=k;saveProviderTestModelChoice(providerModelChoiceKey('generic',entry.name,entry['base-url'],idx),modalStoredModelChoice(modalSelectedTestModel()));if(idx>=0)arr[idx]=entry;else arr.push(entry);await api('/providers',{method:'PUT',body:JSON.stringify(arr)});closeModal();toast('Saved');loadGeneric()});
   refreshModalTestModels();
 }
 

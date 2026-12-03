@@ -345,24 +345,33 @@ func (s *Service) applyRetryConfig(cfg *config.Config) {
 	s.coreManager.SetRetryConfig(cfg.RequestRetry, maxInterval, cfg.MaxRetryCredentials)
 }
 
-func openAICompatInfoFromAuth(a *coreauth.Auth) (providerKey string, compatName string, ok bool) {
+func providerCompatInfoFromAuth(a *coreauth.Auth) (providerKey string, compatName string, protocol string, ok bool) {
 	if a == nil {
-		return "", "", false
+		return "", "", "", false
 	}
+	protocol = config.ProviderProtocolOpenAICompatible
 	if len(a.Attributes) > 0 {
 		providerKey = strings.TrimSpace(a.Attributes["provider_key"])
 		compatName = strings.TrimSpace(a.Attributes["compat_name"])
+		if value := strings.TrimSpace(a.Attributes["provider_protocol"]); value != "" {
+			protocol = strings.ToLower(value)
+		}
 		if compatName != "" {
 			if providerKey == "" {
 				providerKey = compatName
 			}
-			return strings.ToLower(providerKey), compatName, true
+			return strings.ToLower(providerKey), compatName, protocol, true
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(a.Provider), "openai-compatibility") {
-		return "openai-compatibility", strings.TrimSpace(a.Label), true
+		return "openai-compatibility", strings.TrimSpace(a.Label), config.ProviderProtocolOpenAICompatible, true
 	}
-	return "", "", false
+	return "", "", "", false
+}
+
+func openAICompatInfoFromAuth(a *coreauth.Auth) (providerKey string, compatName string, ok bool) {
+	providerKey, compatName, _, ok = providerCompatInfoFromAuth(a)
+	return providerKey, compatName, ok
 }
 
 func (s *Service) ensureExecutorsForAuth(a *coreauth.Auth) {
@@ -392,14 +401,18 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 	if a.Disabled {
 		return
 	}
-	if compatProviderKey, _, isCompat := openAICompatInfoFromAuth(a); isCompat {
+	if compatProviderKey, _, protocol, isCompat := providerCompatInfoFromAuth(a); isCompat {
 		if compatProviderKey == "" {
 			compatProviderKey = strings.ToLower(strings.TrimSpace(a.Provider))
 		}
 		if compatProviderKey == "" {
 			compatProviderKey = "openai-compatibility"
 		}
-		s.coreManager.RegisterExecutor(executor.NewOpenAICompatExecutor(compatProviderKey, s.cfg))
+		if strings.EqualFold(protocol, config.ProviderProtocolAnthropicCompatible) {
+			s.coreManager.RegisterExecutor(executor.NewAnthropicCompatExecutor(compatProviderKey, s.cfg))
+		} else {
+			s.coreManager.RegisterExecutor(executor.NewOpenAICompatExecutor(compatProviderKey, s.cfg))
+		}
 		return
 	}
 	switch strings.ToLower(a.Provider) {
@@ -1059,7 +1072,7 @@ func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 		}
 	}
 	provider := strings.ToLower(strings.TrimSpace(a.Provider))
-	compatProviderKey, compatDisplayName, compatDetected := openAICompatInfoFromAuth(a)
+	compatProviderKey, compatDisplayName, compatProtocol, compatDetected := providerCompatInfoFromAuth(a)
 	if compatDetected {
 		provider = "openai-compatibility"
 	}
@@ -1187,7 +1200,7 @@ func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 					isCompatAuth = true
 				}
 			}
-			compatProviders := s.cfg.OpenAICompatibleProviders()
+			compatProviders := compatibleProvidersForProtocol(s.cfg, compatProtocol)
 			for i := range compatProviders {
 				compat := &compatProviders[i]
 				if compat.Disabled {
@@ -1195,7 +1208,7 @@ func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 				}
 				if strings.EqualFold(compat.Name, compatName) {
 					isCompatAuth = true
-					ms := buildOpenAICompatibilityConfigModels(compat)
+					ms := buildCompatibilityConfigModels(compat, compatibilityModelTypeForProtocol(compatProtocol))
 					// Register and return
 					if len(ms) > 0 {
 						if providerKey == "" {
@@ -1543,8 +1556,32 @@ type modelEntry interface {
 }
 
 func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []*ModelInfo {
+	return buildCompatibilityConfigModels(compat, "openai-compatibility")
+}
+
+func compatibilityModelTypeForProtocol(protocol string) string {
+	if strings.EqualFold(protocol, config.ProviderProtocolAnthropicCompatible) {
+		return "claude"
+	}
+	return "openai-compatibility"
+}
+
+func compatibleProvidersForProtocol(cfg *config.Config, protocol string) []config.OpenAICompatibility {
+	if cfg == nil {
+		return nil
+	}
+	if strings.EqualFold(protocol, config.ProviderProtocolAnthropicCompatible) {
+		return cfg.AnthropicCompatibleProviders()
+	}
+	return cfg.OpenAICompatibleProviders()
+}
+
+func buildCompatibilityConfigModels(compat *config.OpenAICompatibility, modelType string) []*ModelInfo {
 	if compat == nil || len(compat.Models) == 0 {
 		return nil
+	}
+	if strings.TrimSpace(modelType) == "" {
+		modelType = "openai-compatibility"
 	}
 	now := time.Now().Unix()
 	models := make([]*ModelInfo, 0, len(compat.Models))
@@ -1557,9 +1594,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		if modelID == "" {
 			continue
 		}
-		modelType := "openai-compatibility"
+		entryType := modelType
 		if model.Image {
-			modelType = registry.OpenAIImageModelType
+			entryType = registry.OpenAIImageModelType
 		}
 		thinking := model.Thinking
 		if thinking == nil && !model.Image {
@@ -1570,7 +1607,7 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 			Object:      "model",
 			Created:     now,
 			OwnedBy:     compat.Name,
-			Type:        modelType,
+			Type:        entryType,
 			DisplayName: modelID,
 			UserDefined: false,
 			Thinking:    thinking,

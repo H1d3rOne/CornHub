@@ -768,12 +768,13 @@ func collectSecurityProviders(cfg *config.Config) []securityProviderHealth {
 	if cfg == nil {
 		return nil
 	}
-	providers := cfg.OpenAICompatibleProviders()
-	out := make([]securityProviderHealth, 0, len(providers))
-	for _, provider := range providers {
+	openAIProviders := cfg.OpenAICompatibleProviders()
+	anthropicProviders := cfg.AnthropicCompatibleProviders()
+	out := make([]securityProviderHealth, 0, len(openAIProviders)+len(anthropicProviders))
+	appendProvider := func(provider config.OpenAICompatibility, providerType string) {
 		providerID := strings.TrimSpace(provider.Name)
 		if providerID == "" {
-			providerID = "openai-compatible"
+			providerID = providerType
 		}
 		baseURL := strings.TrimSpace(provider.BaseURL)
 		issues := make([]string, 0, 3)
@@ -793,7 +794,7 @@ func collectSecurityProviders(cfg *config.Config) []securityProviderHealth {
 		}
 		out = append(out, securityProviderHealth{
 			ProviderID:      providerID,
-			ProviderType:    config.ProviderProtocolOpenAICompatible,
+			ProviderType:    providerType,
 			Status:          status,
 			Disabled:        provider.Disabled,
 			BaseURL:         securityDisplayBaseURL(baseURL),
@@ -802,6 +803,12 @@ func collectSecurityProviders(cfg *config.Config) []securityProviderHealth {
 			CredentialCount: len(provider.APIKeyEntries),
 			Issues:          issues,
 		})
+	}
+	for _, provider := range openAIProviders {
+		appendProvider(provider, config.ProviderProtocolOpenAICompatible)
+	}
+	for _, provider := range anthropicProviders {
+		appendProvider(provider, config.ProviderProtocolAnthropicCompatible)
 	}
 	return out
 }

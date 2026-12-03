@@ -5,12 +5,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/H1d3rOne/CornHub/v7/internal/config"
 	"github.com/H1d3rOne/CornHub/v7/internal/watcher/diff"
 	coreauth "github.com/H1d3rOne/CornHub/v7/sdk/cornhub/auth"
 )
 
 // ConfigSynthesizer generates Auth entries from configuration API keys.
-// It handles Gemini, Claude, Codex, OpenAI-compat, and Vertex-compat providers.
+// It handles Gemini, Claude, Codex, OpenAI-compat, Anthropic-compat, and Vertex-compat providers.
 type ConfigSynthesizer struct{}
 
 // NewConfigSynthesizer creates a new ConfigSynthesizer instance.
@@ -33,6 +34,8 @@ func (s *ConfigSynthesizer) Synthesize(ctx *SynthesisContext) ([]*coreauth.Auth,
 	out = append(out, s.synthesizeCodexKeys(ctx)...)
 	// OpenAI-compat
 	out = append(out, s.synthesizeOpenAICompat(ctx)...)
+	// Anthropic-compat
+	out = append(out, s.synthesizeAnthropicCompat(ctx)...)
 	// Vertex-compat
 	out = append(out, s.synthesizeVertexCompat(ctx)...)
 
@@ -212,11 +215,27 @@ func (s *ConfigSynthesizer) synthesizeCodexKeys(ctx *SynthesisContext) []*coreau
 // synthesizeOpenAICompat creates Auth entries for OpenAI-compatible providers.
 func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*coreauth.Auth {
 	cfg := ctx.Config
+	return s.synthesizeCompatible(ctx, cfg.OpenAICompatibleProviders(), config.ProviderProtocolOpenAICompatible)
+}
+
+// synthesizeAnthropicCompat creates Auth entries for Anthropic-compatible providers.
+func (s *ConfigSynthesizer) synthesizeAnthropicCompat(ctx *SynthesisContext) []*coreauth.Auth {
+	cfg := ctx.Config
+	return s.synthesizeCompatible(ctx, cfg.AnthropicCompatibleProviders(), config.ProviderProtocolAnthropicCompatible)
+}
+
+func (s *ConfigSynthesizer) synthesizeCompatible(ctx *SynthesisContext, compatProviders []config.OpenAICompatibility, protocol string) []*coreauth.Auth {
 	now := ctx.Now
 	idGen := ctx.IDGenerator
+	if protocol == "" {
+		protocol = config.ProviderProtocolOpenAICompatible
+	}
+	idKindPrefix := "openai-compatibility"
+	if protocol == config.ProviderProtocolAnthropicCompatible {
+		idKindPrefix = "anthropic-compatibility"
+	}
 
 	out := make([]*coreauth.Auth, 0)
-	compatProviders := cfg.OpenAICompatibleProviders()
 	for i := range compatProviders {
 		compat := &compatProviders[i]
 		if compat.Disabled {
@@ -225,7 +244,7 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 		prefix := strings.TrimSpace(compat.Prefix)
 		providerName := strings.ToLower(strings.TrimSpace(compat.Name))
 		if providerName == "" {
-			providerName = "openai-compatibility"
+			providerName = idKindPrefix
 		}
 		base := strings.TrimSpace(compat.BaseURL)
 		disableCooling := compat.DisableCooling
@@ -236,13 +255,16 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 			entry := &compat.APIKeyEntries[j]
 			key := strings.TrimSpace(entry.APIKey)
 			proxyURL := strings.TrimSpace(entry.ProxyURL)
-			idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
+			idKind := fmt.Sprintf("%s:%s", idKindPrefix, providerName)
 			id, token := idGen.Next(idKind, key, base, proxyURL)
 			attrs := map[string]string{
 				"source":       fmt.Sprintf("config:%s[%s]", providerName, token),
 				"base_url":     base,
 				"compat_name":  compat.Name,
 				"provider_key": providerName,
+			}
+			if protocol != config.ProviderProtocolOpenAICompatible {
+				attrs["provider_protocol"] = protocol
 			}
 			metadata := map[string]any{}
 			if disableCooling {
@@ -278,13 +300,16 @@ func (s *ConfigSynthesizer) synthesizeOpenAICompat(ctx *SynthesisContext) []*cor
 		}
 		// Fallback: create entry without API key if no APIKeyEntries
 		if createdEntries == 0 {
-			idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
+			idKind := fmt.Sprintf("%s:%s", idKindPrefix, providerName)
 			id, token := idGen.Next(idKind, base)
 			attrs := map[string]string{
 				"source":       fmt.Sprintf("config:%s[%s]", providerName, token),
 				"base_url":     base,
 				"compat_name":  compat.Name,
 				"provider_key": providerName,
+			}
+			if protocol != config.ProviderProtocolOpenAICompatible {
+				attrs["provider_protocol"] = protocol
 			}
 			metadata := map[string]any{}
 			if disableCooling {

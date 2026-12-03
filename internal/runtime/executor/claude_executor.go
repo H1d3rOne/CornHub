@@ -37,7 +37,8 @@ import (
 // ClaudeExecutor is a stateless executor for Anthropic Claude over the messages API.
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type ClaudeExecutor struct {
-	cfg *config.Config
+	cfg      *config.Config
+	provider string
 }
 
 // claudeToolPrefix is empty to match real Claude Code behavior (no tool name prefix).
@@ -81,9 +82,32 @@ var oauthToolsToRemove = map[string]bool{}
 // omit max_tokens. Prefer registered model metadata before using a fallback.
 const defaultModelMaxTokens = 1024
 
-func NewClaudeExecutor(cfg *config.Config) *ClaudeExecutor { return &ClaudeExecutor{cfg: cfg} }
+func NewClaudeExecutor(cfg *config.Config) *ClaudeExecutor {
+	return &ClaudeExecutor{cfg: cfg, provider: "claude"}
+}
 
-func (e *ClaudeExecutor) Identifier() string { return "claude" }
+func NewAnthropicCompatExecutor(provider string, cfg *config.Config) *ClaudeExecutor {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		provider = "anthropic-compatibility"
+	}
+	return &ClaudeExecutor{cfg: cfg, provider: provider}
+}
+
+func (e *ClaudeExecutor) Identifier() string {
+	if e != nil && strings.TrimSpace(e.provider) != "" {
+		return e.provider
+	}
+	return "claude"
+}
+
+func anthropicEndpointURL(baseURL, endpoint string) string {
+	url := openAICompatEndpointURL(baseURL, endpoint)
+	if strings.Contains(url, "?") {
+		return url + "&beta=true"
+	}
+	return url + "?beta=true"
+}
 
 // PrepareRequest injects Claude credentials into the outgoing HTTP request.
 func (e *ClaudeExecutor) PrepareRequest(req *http.Request, auth *cornhubauth.Auth) error {
@@ -201,7 +225,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cornhubauth.Auth, re
 		bodyForUpstream = signAnthropicMessagesBody(bodyForUpstream)
 	}
 
-	url := fmt.Sprintf("%s/v1/messages?beta=true", baseURL)
+	url := anthropicEndpointURL(baseURL, "/messages")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyForUpstream))
 	if err != nil {
 		return resp, err
@@ -375,7 +399,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cornhubauth.Au
 		bodyForUpstream = signAnthropicMessagesBody(bodyForUpstream)
 	}
 
-	url := fmt.Sprintf("%s/v1/messages?beta=true", baseURL)
+	url := anthropicEndpointURL(baseURL, "/messages")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyForUpstream))
 	if err != nil {
 		return nil, err
@@ -610,7 +634,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cornhubauth.Auth
 		body, _ = prepareClaudeOAuthToolNamesForUpstream(body, claudeToolPrefix, auth.ToolPrefixDisabled())
 	}
 
-	url := fmt.Sprintf("%s/v1/messages/count_tokens?beta=true", baseURL)
+	url := anthropicEndpointURL(baseURL, "/messages/count_tokens")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return cornhubexecutor.Response{}, err

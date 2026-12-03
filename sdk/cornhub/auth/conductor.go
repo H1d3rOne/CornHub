@@ -456,6 +456,15 @@ func isOpenAICompatAPIKeyAuth(auth *Auth) bool {
 	return strings.TrimSpace(auth.Attributes["compat_name"]) != ""
 }
 
+func openAICompatProtocol(auth *Auth) string {
+	if auth != nil && auth.Attributes != nil {
+		if protocol := strings.ToLower(strings.TrimSpace(auth.Attributes["provider_protocol"])); protocol != "" {
+			return protocol
+		}
+	}
+	return internalconfig.ProviderProtocolOpenAICompatible
+}
+
 func openAICompatProviderKey(auth *Auth) string {
 	if auth == nil {
 		return ""
@@ -537,7 +546,7 @@ func (m *Manager) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedMode
 		providerKey = strings.TrimSpace(auth.Attributes["provider_key"])
 		compatName = strings.TrimSpace(auth.Attributes["compat_name"])
 	}
-	entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider)
+	entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider, openAICompatProtocol(auth))
 	if entry == nil {
 		return nil
 	}
@@ -1039,7 +1048,7 @@ func (m *Manager) rebuildAPIKeyModelAliasLocked(cfg *internalconfig.Config) {
 				compatName = strings.TrimSpace(auth.Attributes["compat_name"])
 			}
 			if compatName != "" || strings.EqualFold(strings.TrimSpace(auth.Provider), "openai-compatibility") {
-				if entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider); entry != nil {
+				if entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider, openAICompatProtocol(auth)); entry != nil {
 					compileAPIKeyModelAliasForModels(byAlias, entry.Models)
 				}
 			}
@@ -2054,7 +2063,7 @@ func resolveUpstreamModelForOpenAICompatAPIKey(cfg *internalconfig.Config, auth 
 	if compatName == "" && !strings.EqualFold(strings.TrimSpace(auth.Provider), "openai-compatibility") {
 		return ""
 	}
-	entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider)
+	entry := resolveOpenAICompatConfig(cfg, providerKey, compatName, auth.Provider, openAICompatProtocol(auth))
 	if entry == nil {
 		return ""
 	}
@@ -2063,7 +2072,7 @@ func resolveUpstreamModelForOpenAICompatAPIKey(cfg *internalconfig.Config, auth 
 
 type apiKeyModelAliasTable map[string]map[string]string
 
-func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatName, authProvider string) *internalconfig.OpenAICompatibility {
+func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatName, authProvider, protocol string) *internalconfig.OpenAICompatibility {
 	if cfg == nil {
 		return nil
 	}
@@ -2077,7 +2086,12 @@ func resolveOpenAICompatConfig(cfg *internalconfig.Config, providerKey, compatNa
 	if v := strings.TrimSpace(authProvider); v != "" {
 		candidates = append(candidates, v)
 	}
-	compatProviders := cfg.OpenAICompatibleProviders()
+	var compatProviders []internalconfig.OpenAICompatibility
+	if strings.EqualFold(strings.TrimSpace(protocol), internalconfig.ProviderProtocolAnthropicCompatible) {
+		compatProviders = cfg.AnthropicCompatibleProviders()
+	} else {
+		compatProviders = cfg.OpenAICompatibleProviders()
+	}
 	for i := range compatProviders {
 		compat := &compatProviders[i]
 		if compat.Disabled {

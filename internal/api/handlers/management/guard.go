@@ -220,6 +220,9 @@ func guardProviderHosts(serverCfg *config.Config) []guardProviderHost {
 	for _, p := range serverCfg.OpenAICompatibleProviders() {
 		addURL("openai-compatible", p.Name, p.BaseURL)
 	}
+	for _, p := range serverCfg.AnthropicCompatibleProviders() {
+		addURL("anthropic-compatible", p.Name, p.BaseURL)
+	}
 	for _, p := range serverCfg.Providers {
 		addURL("provider", p.Name, p.BaseURL)
 	}

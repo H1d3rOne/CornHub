@@ -125,6 +125,12 @@ func configuredProviderHosts(serverCfg *config.Config) []string {
 		}
 		addURL(provider.BaseURL)
 	}
+	for _, provider := range serverCfg.AnthropicCompatibleProviders() {
+		if provider.Disabled {
+			continue
+		}
+		addURL(provider.BaseURL)
+	}
 	for _, key := range serverCfg.GeminiKey {
 		addURL(key.BaseURL)
 	}

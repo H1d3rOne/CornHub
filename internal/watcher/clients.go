@@ -24,8 +24,8 @@ func (w *Watcher) reloadClients(rescanAuth bool, affectedOAuthProviders []string
 		return
 	}
 
-	geminiAPIKeyCount, vertexCompatAPIKeyCount, claudeAPIKeyCount, codexAPIKeyCount, openAICompatCount := BuildAPIKeyClients(cfg)
-	totalAPIKeyClients := geminiAPIKeyCount + vertexCompatAPIKeyCount + claudeAPIKeyCount + codexAPIKeyCount + openAICompatCount
+	geminiAPIKeyCount, vertexCompatAPIKeyCount, claudeAPIKeyCount, codexAPIKeyCount, compatCount := BuildAPIKeyClients(cfg)
+	totalAPIKeyClients := geminiAPIKeyCount + vertexCompatAPIKeyCount + claudeAPIKeyCount + codexAPIKeyCount + compatCount
 	log.Debugf("loaded %d API key clients", totalAPIKeyClients)
 
 	if w.reloadCallback != nil {
@@ -35,13 +35,13 @@ func (w *Watcher) reloadClients(rescanAuth bool, affectedOAuthProviders []string
 
 	w.refreshAuthState(forceAuthRefresh)
 
-	log.Infof("full client load complete - %d clients (%d Gemini API keys + %d Vertex API keys + %d Claude API keys + %d Codex keys + %d OpenAI-compat)",
+	log.Infof("full client load complete - %d clients (%d Gemini API keys + %d Vertex API keys + %d Claude API keys + %d Codex keys + %d compatible provider keys)",
 		totalAPIKeyClients,
 		geminiAPIKeyCount,
 		vertexCompatAPIKeyCount,
 		claudeAPIKeyCount,
 		codexAPIKeyCount,
-		openAICompatCount,
+		compatCount,
 	)
 }
 
@@ -50,7 +50,7 @@ func BuildAPIKeyClients(cfg *config.Config) (int, int, int, int, int) {
 	vertexCompatAPIKeyCount := 0
 	claudeAPIKeyCount := 0
 	codexAPIKeyCount := 0
-	openAICompatCount := 0
+	compatCount := 0
 
 	if len(cfg.GeminiKey) > 0 {
 		geminiAPIKeyCount += len(cfg.GeminiKey)
@@ -64,15 +64,16 @@ func BuildAPIKeyClients(cfg *config.Config) (int, int, int, int, int) {
 	if len(cfg.CodexKey) > 0 {
 		codexAPIKeyCount += len(cfg.CodexKey)
 	}
-	if len(cfg.OpenAICompatibleProviders()) > 0 {
-		for _, compatConfig := range cfg.OpenAICompatibleProviders() {
+	compatibleProviders := append(cfg.OpenAICompatibleProviders(), cfg.AnthropicCompatibleProviders()...)
+	if len(compatibleProviders) > 0 {
+		for _, compatConfig := range compatibleProviders {
 			if compatConfig.Disabled {
 				continue
 			}
-			openAICompatCount += len(compatConfig.APIKeyEntries)
+			compatCount += len(compatConfig.APIKeyEntries)
 		}
 	}
-	return geminiAPIKeyCount, vertexCompatAPIKeyCount, claudeAPIKeyCount, codexAPIKeyCount, openAICompatCount
+	return geminiAPIKeyCount, vertexCompatAPIKeyCount, claudeAPIKeyCount, codexAPIKeyCount, compatCount
 }
 
 func (w *Watcher) persistConfigAsync() {

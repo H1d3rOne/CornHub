@@ -68,5 +68,7 @@ _bmad-output/*
 
 # Local runtime/test artifacts
 .cornhub.pid
+cornhub.log
+cornhub.pid
 cornhub.out
 .playwright-cli/

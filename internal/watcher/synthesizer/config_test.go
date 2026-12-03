@@ -568,6 +568,63 @@ func TestConfigSynthesizer_GenericProviders(t *testing.T) {
 	}
 }
 
+func TestConfigSynthesizer_AnthropicCompatProviders(t *testing.T) {
+	synth := NewConfigSynthesizer()
+	ctx := &SynthesisContext{
+		Config: &config.Config{
+			Providers: []config.Provider{
+				{
+					Name:    "mimo",
+					Type:    config.ProviderProtocolAnthropicCompatible,
+					BaseURL: "https://mimo.example/v1",
+					APIKeyEntries: []config.ProviderAPIKey{
+						{APIKey: "mimo-key", ProxyURL: "http://proxy.local"},
+					},
+					Headers: map[string]string{"X-Test": "1"},
+					Models: []config.ProviderModel{
+						{Name: "claude-3-5-sonnet", Alias: "sonnet"},
+					},
+				},
+			},
+		},
+		Now:         time.Now(),
+		IDGenerator: NewStableIDGenerator(),
+	}
+
+	auths, err := synth.Synthesize(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(auths) != 1 {
+		t.Fatalf("expected 1 auth, got %d", len(auths))
+	}
+	auth := auths[0]
+	if auth.Provider != "mimo" {
+		t.Fatalf("expected provider mimo, got %s", auth.Provider)
+	}
+	if auth.Attributes["provider_protocol"] != config.ProviderProtocolAnthropicCompatible {
+		t.Fatalf("expected anthropic provider protocol, got %q", auth.Attributes["provider_protocol"])
+	}
+	if auth.Attributes["provider_key"] != "mimo" || auth.Attributes["compat_name"] != "mimo" {
+		t.Fatalf("unexpected provider attrs: %#v", auth.Attributes)
+	}
+	if auth.Attributes["base_url"] != "https://mimo.example/v1" {
+		t.Fatalf("unexpected base_url: %q", auth.Attributes["base_url"])
+	}
+	if auth.Attributes["api_key"] != "mimo-key" {
+		t.Fatalf("unexpected api_key: %q", auth.Attributes["api_key"])
+	}
+	if auth.ProxyURL != "http://proxy.local" {
+		t.Fatalf("unexpected proxy: %q", auth.ProxyURL)
+	}
+	if auth.Attributes["header:X-Test"] != "1" {
+		t.Fatalf("expected header attr, got %q", auth.Attributes["header:X-Test"])
+	}
+	if auth.Attributes["models_hash"] == "" {
+		t.Fatal("expected models_hash")
+	}
+}
+
 func TestConfigSynthesizer_OpenAICompat_FallbackWithModels(t *testing.T) {
 	synth := NewConfigSynthesizer()
 	ctx := &SynthesisContext{
@@ -686,6 +743,12 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 					BaseURL: "https://openrouter.ai/api/v1",
 					APIKey:  "provider-key",
 				},
+				{
+					Name:    "mimo",
+					Type:    config.ProviderProtocolAnthropicCompatible,
+					BaseURL: "https://mimo.example/v1",
+					APIKey:  "mimo-key",
+				},
 			},
 			VertexCompatAPIKey: []config.VertexCompatKey{
 				{APIKey: "vertex-key", BaseURL: "https://vertex.api"},
@@ -699,8 +762,8 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(auths) != 6 {
-		t.Fatalf("expected 6 auths, got %d", len(auths))
+	if len(auths) != 7 {
+		t.Fatalf("expected 7 auths, got %d", len(auths))
 	}
 
 	providers := make(map[string]bool)
@@ -708,7 +771,7 @@ func TestConfigSynthesizer_AllProviders(t *testing.T) {
 		providers[a.Provider] = true
 	}
 
-	expected := []string{"gemini", "claude", "codex", "compat", "openrouter", "vertex"}
+	expected := []string{"gemini", "claude", "codex", "compat", "openrouter", "mimo", "vertex"}
 	for _, p := range expected {
 		if !providers[p] {
 			t.Errorf("expected provider %s not found", p)

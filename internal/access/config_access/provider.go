@@ -205,24 +205,28 @@ func collectFullConfigCredentials(cfg *sdkconfig.Config) []accessCredential {
 		id, _ := idGen.Next("codex:apikey", key, entry.BaseURL)
 		addRoute(key, id, "codex", "codex")
 	}
-	for _, compat := range cfg.OpenAICompatibleProviders() {
-		if compat.Disabled {
-			continue
-		}
-		providerName := strings.ToLower(strings.TrimSpace(compat.Name))
-		if providerName == "" {
-			providerName = "openai-compatibility"
-		}
-		base := strings.TrimSpace(compat.BaseURL)
-		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
-		for i := range compat.APIKeyEntries {
-			entry := compat.APIKeyEntries[i]
-			key := strings.TrimSpace(entry.APIKey)
-			proxyURL := strings.TrimSpace(entry.ProxyURL)
-			id, _ := idGen.Next(idKind, key, base, proxyURL)
-			addRoute(key, id, "openai-compatible", providerName)
+	addCompatibleRoutes := func(providers []sdkconfig.OpenAICompatibility, idKindPrefix, providerType string) {
+		for _, compat := range providers {
+			if compat.Disabled {
+				continue
+			}
+			providerName := strings.ToLower(strings.TrimSpace(compat.Name))
+			if providerName == "" {
+				providerName = idKindPrefix
+			}
+			base := strings.TrimSpace(compat.BaseURL)
+			idKind := fmt.Sprintf("%s:%s", idKindPrefix, providerName)
+			for i := range compat.APIKeyEntries {
+				entry := compat.APIKeyEntries[i]
+				key := strings.TrimSpace(entry.APIKey)
+				proxyURL := strings.TrimSpace(entry.ProxyURL)
+				id, _ := idGen.Next(idKind, key, base, proxyURL)
+				addRoute(key, id, providerType, providerName)
+			}
 		}
 	}
+	addCompatibleRoutes(cfg.OpenAICompatibleProviders(), "openai-compatibility", "openai-compatible")
+	addCompatibleRoutes(cfg.AnthropicCompatibleProviders(), "anthropic-compatibility", "anthropic-compatible")
 	for i := range cfg.VertexCompatAPIKey {
 		entry := cfg.VertexCompatAPIKey[i]
 		key := strings.TrimSpace(entry.APIKey)
